@@ -29,18 +29,49 @@ with `cmake --build "$BUILD" --target nodo_finalization_benchmark`.
 Run `"$BUILD/nodo_finalization_benchmark" 512 disk` for 512 certified
 blocks with local persistence. Omit `disk` for the in-memory path.
 
-Each block transfers funds on the same development chain. At powers of
-two from height 16, the tool reports the median of the last 15 samples
-for commit time, candidate production time, bytes requested through
-scalar C++ allocation and process write counters. It also samples resident
-memory, counts retained blocks, finalizations, validator sets and supply
-deltas. The final columns report median microseconds across 15 queries for
-the first block by hash, its transaction by ID and a missing ID. In disk
-mode the benchmark opens a view with both block and hash caches disabled
-before timing queries. The operating system can still cache file pages.
-Peak memory and durable device writes require separate instrumentation. The workload exercises
-growing history with a small fixed account set. It does not cover the
-million-account or crash-injection requirements of Phase 3.
+Each block transfers funds on the same development chain. The progress
+table includes every power of two starting at 16 and the final height.
+`commit_ms`, `produce_ms`, `alloc_kib` and `written_kib` are medians over
+the last 15 heights. The last two measure allocation requests and process
+writes during the entire commit call. Windows uses process I/O counters
+and Linux uses `/proc/self/io`. Unavailable write counters return zero.
+These counters cannot establish durable device writes.
+
+The table also gives current resident memory, process lifetime peak
+resident memory (`peak_mib`) and counts of retained blocks, finalizations,
+validator sets and supply deltas. `store_mib` sums regular file lengths
+in the benchmark directory. `growth_mib` measures the net change since
+initialization, including replacements and deletions. The tool measures
+file sizes between timed operations. Both columns are zero in memory mode.
+The lookup columns report median microseconds across 15 queries for the
+first block by hash, its transaction by ID and a missing ID. Disk runs
+disable both block and hash caches in the query view. The operating
+system can still cache file pages.
+
+The final summary groups all heights by the network's maintenance schedule.
+`scheduled` includes checkpoint and epoch boundaries even when work is deferred.
+`ordinary` includes all other heights. Each stage accumulates time and
+allocation requests per height on the synchronous path. Nested work
+belongs to its innermost stage, so `commit` excludes maintenance and
+`maintenance` excludes snapshot export and verification. `commit_total`
+includes the entire call and overlaps these stages. Admission, vote
+creation and QC construction run outside the timers. The allocation
+counter tracks bytes requested through scalar C++ `operator new` in the
+process. It omits direct C allocations and over-aligned allocations.
+
+`heights` counts heights where the stage ran and `calls` counts its
+invocations. `slowest_height` identifies the first occurrence of the
+maximum latency. A dash denotes a stage with no samples. The mean, maximum,
+total allocation volume and largest per-height allocation use the original
+samples. The p50, p95 and p99 estimates use fixed-memory histograms with
+32 bins per doubling. They report the nearest-rank bin's upper edge,
+capped at the observed maximum, with at most 3.125% relative error before
+display rounding. Run `ctest --test-dir "$BUILD" -R FinalizationMetricsTests`
+for deterministic checks with synthetic clock and allocation readings.
+
+This workload exercises growing history with a small fixed account set.
+It does not cover the million-account or crash-injection requirements
+of Phase 3.
 
 Run `ctest --test-dir "$BUILD" -R 'BoundedHistoryStorage|HistoryVersionIsolation|BlockchainBackingStore|PersistentChainStore|HistoryWriteLock|VerifiedHistory|V1Activation'`
 to check cache eviction, version isolation, failed publications, restart,

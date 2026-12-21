@@ -43,6 +43,23 @@ std::string readReport(const std::filesystem::path &path) {
   return storage::AtomicFile::readTextFile(path);
 }
 
+// A retry may find a projection left by an interrupted rename. Reissue
+// its barrier before a new cursor can make the pair visible.
+void publishProjection(const std::filesystem::path &path, const std::string &bytes) {
+  const auto status = std::filesystem::symlink_status(path);
+  if (std::filesystem::exists(status)) {
+    if (!std::filesystem::is_regular_file(status))
+      throw std::runtime_error("Unsafe epoch projection path.");
+    if (std::filesystem::file_size(path) == bytes.size() && readReport(path) == bytes) {
+      storage::AtomicFile::syncParent(path);
+      return;
+    }
+  }
+  storage::AtomicFile::writeTextFile(path, bytes);
+  if (readReport(path) != bytes)
+    throw std::runtime_error("Epoch projection failed durable readback.");
+}
+
 std::string cursor(const NodeRuntimeManifest &manifest, const crypto::Hash256 &tip,
                    const std::string &monetary, const std::string &treasury,
                    std::size_t executed) {
@@ -224,6 +241,7 @@ void CommittedEpochReports::project(const NodeDataDirectoryConfig &directory,
       genesis.networkParameters().chainId(), genesisSupply);
   const auto prefix = loadPrefix(directory, runtime, manifest, policy);
   if (prefix && prefix->treasury && prefix->monetary.endBlock() == chain.tipHeight()) {
+    storage::AtomicFile::syncParent(cursorPath(directory));
     return;
   }
   const auto cash = EpochMonetaryReportStore::encode(monetaryReport(runtime, policy, prefix));
@@ -234,14 +252,13 @@ void CommittedEpochReports::project(const NodeDataDirectoryConfig &directory,
 
   // Publish the cursor last. Interrupted writes leave a detectable partial
   // projection and cannot advance the manifest, the block table or the QC.
-  storage::AtomicFile::writeTextFile(directory.epochMonetaryReportPath(), cash);
-  storage::AtomicFile::writeTextFile(directory.epochTreasuryReportPath(), treasury);
-  storage::AtomicFile::writeTextFile(cursorPath(directory), marker);
+  publishProjection(directory.epochMonetaryReportPath(), cash);
+  if (!prefix || !prefix->treasury)
+    publishProjection(directory.epochTreasuryReportPath(), treasury);
   if (readReport(directory.epochMonetaryReportPath()) != cash ||
-      readReport(directory.epochTreasuryReportPath()) != treasury ||
-      readReport(cursorPath(directory)) != marker) {
-    throw std::runtime_error("Failed to verify the published epoch reports.");
-  }
+      readReport(directory.epochTreasuryReportPath()) != treasury)
+    throw std::runtime_error("Epoch reports changed before cursor publication.");
+  publishProjection(cursorPath(directory), marker);
 }
 
 } // namespace nodo::node

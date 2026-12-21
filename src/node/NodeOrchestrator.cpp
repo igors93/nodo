@@ -1,5 +1,6 @@
 #include "utils/Logger.hpp"
 #include "node/NodeOrchestrator.hpp"
+#include "FinalizationWorker.hpp"
 #include "node/BlockTransportCapacity.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
 
@@ -331,6 +332,7 @@ NodeOrchestrator::NodeOrchestrator(NodeOrchestratorConfig config,
                                    const crypto::CryptoPolicy &policy,
                                    const crypto::SignatureProvider &provider)
     : m_config(std::move(config)), m_policy(policy), m_provider(provider),
+      m_maintenance(std::make_unique<finalization::Worker>()),
       m_peerReputation(), m_running(false) {
   p2p::InboundMessagePolicy validatorPolicy;
   validatorPolicy.setMaxPayloadBytes(p2p::NetworkMessageType::PING, 1024);
@@ -406,6 +408,7 @@ NodeOrchestratorStartResult NodeOrchestrator::start() {
 
 void NodeOrchestrator::stop() {
   m_running.store(false);
+  m_maintenance->stop();
 
   if (m_rpcServer)
     m_rpcServer->stop();
@@ -435,10 +438,17 @@ void NodeOrchestrator::runBlocking(std::int64_t tickIntervalMs) {
 // ---- Single tick ----------------------------------------------------------
 
 void NodeOrchestrator::tick(std::int64_t now) {
-  if (!m_tcpRuntime || !m_runtime)
-    return;
-
+  finalization::Worker::Tick work(*m_maintenance);
+  if (!m_running.load() || !m_tcpRuntime || !m_runtime) return;
   std::lock_guard<std::mutex> lock(m_runtimeMutex);
+  if (!work.ready() && m_runtime->isRunning()) {
+    m_runtime->halt();
+    utils::log(utils::LogLevel::ERR, "NodeOrchestrator")
+        << "Maintenance failed. Reload finalized history before signing." << std::endl;
+  }
+  // Pruning may have changed the retained range at the same finalized tip.
+  if (work.completedMaintenance() && m_rpcServer)
+    m_rpcServer->publishCommittedView(true);
   tickLocked(now);
   publishRpcView();
 }

@@ -9,6 +9,8 @@
 #include "node/NodeRuntime.hpp"
 #include "node/SnapshotCapacity.hpp"
 #include "node/history/CheckpointService.hpp"
+#include "node/history/DeferredCheckpoints.hpp"
+#include "node/history/HistoryPruningEngine.hpp"
 #include "node/history/FinalizedStateCheckpoint.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
 #include "node/history/HistoryStore.hpp"
@@ -65,9 +67,23 @@ void testDeferredExport() {
     chain.run({"node", "reload", "--data-dir", chain.path().string(), "--peer-id",
                HistoryChainFixture::peerId(), "--endpoint", "127.0.0.1:9911"},
               "reload without optional checkpoint");
+    const auto manifest = NodeDataDirectory::loadManifest(chain.directory());
+    require(manifest.loaded() &&
+                DeferredCheckpoints::firstMissing(chain.directory(), manifest.manifest()) == 8,
+            "Restart lost the first deferred checkpoint.");
+    PruningOptions options;
+    options.mode = NodeStorageMode::NORMAL;
+    require(!HistoryPruningEngine::run(chain.directory(), chain.genesis(), options,
+                                       HistoryChainFixture::timestampFor(10)).success(),
+            "Pruning proceeded without a replacement checkpoint.");
   }
+  chain.run({"node", "reload", "--data-dir", chain.path().string(), "--peer-id",
+             HistoryChainFixture::peerId(), "--endpoint", "127.0.0.1:9911"},
+            "resume deferred checkpoint");
+  require(!DeferredCheckpoints::pending(chain.directory()) && store.loadCheckpoint(8),
+          "A restart with sufficient capacity failed to resume the checkpoint.");
   const auto result = CheckpointService::backfill(chain.directory(), chain.genesis());
-  require(result.success && result.createdCheckpoints == 1 &&
+  require(result.success && result.createdCheckpoints == 0 &&
               CheckpointService::verifyStored(chain.directory(), chain.genesis(), 8).isAccepted(),
           "Deferred checkpoint could not be independently rebuilt.");
 }

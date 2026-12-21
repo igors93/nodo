@@ -208,22 +208,6 @@ std::size_t HistoryStore::conflictCount() const {
   return count;
 }
 
-HistoryWriteResult
-HistoryStore::saveSnapshot(std::uint64_t height,
-                           const std::vector<unsigned char> &encoded) const {
-  if (height == 0 || encoded.empty()) {
-    return result(HistoryWriteStatus::IO_ERROR, "invalid snapshot input");
-  }
-  return writeOnce(snapshotPath(height), encoded,
-                   config::HistoryParameters::kMaxSnapshotBytes);
-}
-
-std::optional<std::vector<unsigned char>>
-HistoryStore::loadSnapshotBytes(std::uint64_t height,
-                                std::uint64_t maxBytes) const {
-  return readBoundedFile(snapshotPath(height), maxBytes);
-}
-
 std::optional<FullProtocolStateSnapshot>
 HistoryStore::loadSnapshot(std::uint64_t height, std::uint64_t maxBytes) const {
   const auto bytes = loadSnapshotBytes(height, maxBytes);

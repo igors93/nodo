@@ -9,6 +9,7 @@
 #include "node/history/HistoryStore.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -17,6 +18,7 @@ namespace nodo::node {
 
 class NodeRuntime;
 class AuthenticatedReplayBase;
+class VerifiedArchivePrefix;
 
 enum class CheckpointCreationStatus {
   CREATED,
@@ -33,6 +35,9 @@ struct CheckpointCreationResult {
   CheckpointCreationStatus status = CheckpointCreationStatus::FAILED;
   std::string reason;
   std::optional<FinalizedStateCheckpoint> checkpoint;
+  // A process-local proof of successful publication. No file decoder can
+  // issue this capability or reuse it for a different data directory.
+  std::shared_ptr<const VerifiedArchivePrefix> verifiedArchive;
 };
 
 // Only build() can bind a verified checkpoint to its canonical snapshot.
@@ -42,12 +47,14 @@ public:
   const FinalizedStateCheckpoint checkpoint;
   const std::vector<unsigned char> snapshotBytes;
   const std::vector<archive::ArchiveSegmentCommitment> newSegments;
+  const std::shared_ptr<const VerifiedArchivePrefix> prefix;
 
 private:
   friend class CheckpointService;
   CheckpointArtifacts(FinalizedStateCheckpoint verified,
                       std::vector<unsigned char> bytes,
-                      std::vector<archive::ArchiveSegmentCommitment> segments);
+                      std::vector<archive::ArchiveSegmentCommitment> segments,
+                      std::shared_ptr<const VerifiedArchivePrefix> predecessor);
 };
 
 struct CheckpointBackfillResult {
@@ -88,7 +95,8 @@ public:
         const HistoryStore &store,
         const archive::ArchivedBlockSource &blockSource,
         const AuthenticatedReplayBase *base = nullptr,
-        ArchiveFrontier *cursor = nullptr);
+        ArchiveFrontier *cursor = nullptr,
+        std::shared_ptr<const VerifiedArchivePrefix> prefix = {});
 
   // Publish after the segments and snapshot, then check the actual files
   // against the verified build, including the certificate retained on disk.
@@ -128,6 +136,9 @@ public:
   blockFileSource(const NodeDataDirectoryConfig &directory);
 
 private:
+  static std::shared_ptr<const VerifiedArchivePrefix>
+  archivePredecessor(const HistoryStore &store, const NodeRuntime &runtime,
+                     std::uint64_t previousHeight);
   enum class ReplayAction { VERIFY, BACKFILL };
   static CheckpointBackfillResult replayCheckpoints(
       const NodeDataDirectoryConfig &directory,

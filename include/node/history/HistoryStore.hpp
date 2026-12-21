@@ -8,7 +8,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -37,7 +39,9 @@ struct HistoryWriteResult {
  * different id at the same height is a safety fault, so it is preserved under
  * checkpoints/conflicts/ for investigation and reported as CONFLICT. Reads
  * enforce size caps before allocating, refuse symbolic links, and decode
- * strictly. File names are derived only from heights and segment indices.
+ * strictly. File names derive from heights, segment indices or canonical
+ * content hashes. Each snapshot manifest is published atomically after
+ * all the immutable pages it references are durable.
  */
 class HistoryStore {
 public:
@@ -58,8 +62,25 @@ public:
   std::optional<FinalizedStateCheckpoint> latestCheckpoint() const;
   std::size_t conflictCount() const;
 
-  HistoryWriteResult saveSnapshot(std::uint64_t height,
-                                  const std::vector<unsigned char> &encoded) const;
+  // Local manifests share immutable pages. The portable stream remains the
+  // exact continuation snapshot committed by the checkpoint. Reading either
+  // layout does not replace checking the external pin, digest and certificate.
+  using SnapshotSink = std::function<void(std::span<const unsigned char>)>;
+  HistoryWriteResult saveSnapshot(
+      std::uint64_t height, const std::vector<unsigned char> &encoded,
+      std::uint64_t maxBytes = config::HistoryParameters::kMaxSnapshotBytes) const;
+  // False only when the snapshot is absent. Discard any partial output on
+  // exceptions. The sink borrows one bounded span at a time.
+  bool streamSnapshot(std::uint64_t height, std::uint64_t maxBytes,
+                      const SnapshotSink &sink) const;
+  std::optional<crypto::Hash256> snapshotDigest(
+      std::uint64_t height, std::uint64_t maxBytes, std::uint32_t chunkBytes) const;
+  std::optional<std::uint64_t> snapshotByteSize(std::uint64_t height,
+                                                std::uint64_t maxBytes) const;
+  std::filesystem::path snapshotPagesDirectory() const;
+  // Called under the history writer after a verified retention release, or
+  // to finish an interrupted publication. Never removes a snapshot.
+  void recoverSnapshotPages(bool afterRelease = false) const;
   std::optional<std::vector<unsigned char>>
   loadSnapshotBytes(std::uint64_t height, std::uint64_t maxBytes) const;
   std::optional<FullProtocolStateSnapshot>

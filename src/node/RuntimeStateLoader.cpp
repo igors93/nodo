@@ -30,6 +30,8 @@
 #include "node/PersistentMempoolStore.hpp"
 #include "node/NodePruningService.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
+#include "node/history/DeferredCheckpoints.hpp"
+#include "FinalizationWorker.hpp"
 #include "node/history/RetainedHistory.hpp"
 #include "node/ProtocolInvariantChecker.hpp"
 #include "node/ProtocolStateTransition.hpp"
@@ -577,7 +579,15 @@ RuntimeStateLoadResult RuntimeStateLoader::loadUnderLock(
         if (result.loaded()) {
             RetainedHistory::checkAnchor(result.runtime().blockchain(),
                                          HistoryPruningEngine::loadManifest(directoryConfig));
+            const bool repairDeferred = mode == RuntimeStateLoadMode::AUTHENTICATED_TIP &&
+                !retainLoadedArtifacts && DeferredCheckpoints::pending(directoryConfig) &&
+                !finalization::Worker::pending(directoryConfig) &&
+                !std::filesystem::exists(std::filesystem::symlink_status(
+                    FinalizedBlockStore::commitJournalPath(directoryConfig)));
             finalization::finishRecovery(directoryConfig, result.runtime(), manifest);
+            if (repairDeferred)
+                DeferredCheckpoints::maintainUnderLock(directoryConfig, result.runtime(), manifest,
+                                                       manifest.latestBlockHeight());
         }
         return result;
     } catch (const std::exception& error) {

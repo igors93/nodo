@@ -1291,10 +1291,10 @@ phase gate. Each unresolved contradiction below blocks that gate.
   were disabled. Depends on 1.17, 2.5, 3.1 and 3.6. Item 3.17 retains its
   replica and deletion gates. Network authentication remains in 5.3.
 
-- [ ] **3.20 · Critical · Scale finalization and scheduled checkpoints.**
-  Keep routine finalization work bounded as the confirmed history grows.
-  Preserve canonical checkpoint bytes, independent verification and the
-  recovery and signing guarantees of 3.6, 3.14 and 3.17–3.19.
+- [x] **3.20 · Critical · Scale finalization and scheduled checkpoints.**
+  Routine publication reuses verified history and immutable pages.
+  Recovery and audit independently check the retained evidence. The
+  phase exit gate below still requires separate large-scale measurements.
 
   - [x] **3.20.1 · Verify a locally built snapshot once per publication.**
     [CheckpointService](../src/node/history/CheckpointService.cpp) binds
@@ -1319,29 +1319,39 @@ phase gate. Each unresolved contradiction below blocks that gate.
     independent evidence. [Batch recovery](../tests/node/history/RetainedHistoryTests.cpp)
     and [slot rollback](../tests/storage/IncrementalTipStateTests.cpp) cover
     interrupted publication and restart.
-  - [ ] **3.20.3 · Verify archive extensions incrementally.**
-    Bind the saved frontier to a verified checkpoint and check newly sealed
-    segments on publication. Retain independent reconstruction for audit
-    and recovery, including missing or inconsistent commitments.
-  - [ ] **3.20.4 · Share immutable pages across local snapshots.**
-    Reuse unchanged pages and stream canonical portable exports. Verify
-    byte and digest equivalence, retention, crash recovery and export limits.
-    Keep the 3.17 deletion gate and the 5.3 network trust requirements.
-  - [ ] **3.20.5 · Separate repeatable maintenance from finalization.**
-    Persist ordered work against immutable finalized heights, bound the
-    backlog and coordinate publication with the history writer. Test
-    interrupted work and preserve the signing halt on uncertain commits.
-  - [ ] **3.20.6 · Avoid redundant report writes.**
-    Reuse verified unchanged projections. Publish the cursor last and check
-    deterministic recovery without weakening durability barriers.
-  - [ ] **3.20.7 · Measure individual finalization stages.**
-    Record production, commit, snapshot export, verification and maintenance
-    separately. Report latency distributions for scheduled and ordinary
-    heights, peak memory, allocation volume and disk growth.
-  - [ ] **3.20.8 · Recover deferred checkpoints in order.**
-    Record and alert on the first missing height. Resume bounded backfill
-    after capacity or predecessor failures and keep dependent pruning
-    blocked until the replacement and its links are verified.
+  - [x] **3.20.3 · Verify archive extensions incrementally.**
+    [CheckpointService](../src/node/history/CheckpointService.cpp) binds
+    the verified frontier to the open store, predecessor and exact QC.
+    Warm extensions check newly sealed segments. Restart, invalidation
+    and independent audit reconstruct the archive. [Publication tests](../tests/node/history/CheckpointPublicationTests.cpp)
+    cover replacements, missing commitments and retries.
+  - [x] **3.20.4 · Share immutable pages across local snapshots.**
+    [Snapshot pages](../src/node/history/SnapshotPages.cpp) reuse unchanged
+    content and stream the original canonical encoding. [Storage tests](../tests/node/history/SnapshotPagesTests.cpp)
+    cover digest and byte equality, legacy files, size limits, interrupted
+    publication and reclamation. The 3.17 and 5.3 trust gates remain in force.
+  - [x] **3.20.5 · Separate repeatable maintenance from finalization.**
+    The [daemon worker](../src/node/FinalizationWorker.cpp) durably records
+    one ordered range before retiring the commit journal. It checks the
+    parent and target under the writer lock. Reload resumes interrupted
+    work. Signing stops on uncertain publication or failed recovery.
+  - [x] **3.20.6 · Avoid redundant report writes.**
+    [Committed reports](../src/node/CommittedEpochReports.cpp) reuse
+    verified projections, preserve durability barriers and publish the
+    cursor last. [Recovery tests](../tests/node/CommittedEpochReportsTests.cpp)
+    cover daemon handoff, corrupt work records and interrupted renames.
+  - [x] **3.20.7 · Measure individual finalization stages.**
+    The [benchmark](../tools/FinalizationBenchmark.cpp) reports production,
+    commit, export, verification and maintenance by scheduled and ordinary
+    height, with latency percentiles, peak memory, allocations and disk
+    growth. [Counter tests](../tests/node/FinalizationMetricsTests.cpp)
+    verify exclusive timing and bounded histograms.
+  - [x] **3.20.8 · Recover deferred checkpoints in order.**
+    [Deferred checkpoints](../src/node/history/DeferredCheckpoints.cpp)
+    persist the first missing height and expose it in storage status.
+    Each pass repairs up to two heights from verified history. Pruning
+    waits for independent link and snapshot checks. [Batch tests](../tests/node/history/RetainedHistoryTests.cpp)
+    cover capacity limits, restart, cursor corruption and replay parity.
 
 **Exit gate:**
 - A benchmark with 1M blocks and 1M accounts shows flat commit time and memory as the chain grows.

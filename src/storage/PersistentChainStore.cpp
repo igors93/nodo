@@ -505,6 +505,7 @@ void PersistentChainStore::syncLocked() {
 
 void PersistentChainStore::close() {
   std::lock_guard<std::mutex> lock(m_mutex);
+  m_verifiedArchive.reset();
   ScopedClose closer{this};
   syncLocked();
 }
@@ -1074,6 +1075,10 @@ void PersistentChainStore::ensureSupplyFilesLocked() {
 
 void PersistentChainStore::recoverToCommittedHeight(
     std::uint64_t committedBlockHeight, bool deferSync) {
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_verifiedArchive.reset();
+  }
   truncateBlocksAfterHeight(committedBlockHeight);
   truncateFinalizationRecordsAfterHeight(committedBlockHeight);
   truncateStateRootsAfterHeight(committedBlockHeight);
@@ -2800,6 +2805,7 @@ void PersistentChainStore::rollbackAppend(std::uint64_t height,
   closeAllHandlesLocked();
   m_durableSync = true;
   m_pageToken.reset();
+  m_verifiedArchive.reset();
   restoreAppendUndo(m_directory, height, undo);
   m_hasCleanMarker = false;
   openAllLocked(OpenMode::FAST_IF_CLEAN);

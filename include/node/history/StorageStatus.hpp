@@ -52,6 +52,8 @@ struct StorageStatusReport {
   std::uint64_t nextCheckpointHeight = 0;
   std::uint64_t checkpointConflicts = 0;
   std::uint64_t checkpointSnapshots = 0;
+  std::uint64_t firstDeferredCheckpoint = 0;
+  bool maintenancePending = false;
 
   // The selected RPC range is reversible. Physical removal has a
   // separate counter which stays zero until the 3.17 safety gate opens.

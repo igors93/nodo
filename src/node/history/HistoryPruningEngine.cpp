@@ -11,6 +11,8 @@
 #include "node/NodePruningManifest.hpp"
 #include "node/RuntimeStartupService.hpp"
 #include "node/history/CheckpointService.hpp"
+#include "node/history/DeferredCheckpoints.hpp"
+#include "../FinalizationWorker.hpp"
 #include "node/history/HistoryStore.hpp"
 #include "node/history/StorageMigration.hpp"
 #include "serialization/CanonicalWriter.hpp"
@@ -779,6 +781,8 @@ bool HistoryPruningEngine::shouldRunAutomatically(
 namespace {
 
 void requireSettledFinalization(const NodeDataDirectoryConfig &dir) {
+  if (finalization::Worker::pending(dir))
+    throw std::runtime_error("Finish queued maintenance before changing retention.");
   if (fs::exists(fs::symlink_status(FinalizedBlockStore::commitJournalPath(dir))))
     throw std::runtime_error("Recover pending finalization before changing retention.");
 }
@@ -802,6 +806,7 @@ HistoryPruningEngine::recover(const NodeDataDirectoryConfig &directory) {
   checkPruningPaths(directory);
   if (!fs::exists(directory.pruningJournalPath())) {
     clearPruningTemps(directory);
+    HistoryStore(directory).recoverSnapshotPages();
     return {};
   }
   const auto runtime = NodeDataDirectory::loadManifest(directory);
@@ -825,6 +830,7 @@ PruningRecoveryResult HistoryPruningEngine::recoverUnderLock(
   const auto path = directory.pruningJournalPath();
   if (!fs::exists(path)) {
     clearPruningTemps(directory);
+    HistoryStore(directory).recoverSnapshotPages();
     return {};
   }
   const auto runtime = NodeDataDirectory::loadManifest(directory);
@@ -877,6 +883,8 @@ PruningRecoveryResult HistoryPruningEngine::recoverUnderLock(
     retired[removed.parent_path()].insert(removed.filename().string());
   }
   for (const auto &[folder, names] : retired) clearRetiredNames(folder, names);
+  if (!recomputed.result.plan.checkpointSnapshotsToPrune.empty())
+    HistoryStore(directory).recoverSnapshotPages(true);
   clearPruningTemps(directory);
   commitManifest(directory, m);
   Atomic::removeDurable(path);
@@ -923,6 +931,8 @@ PruningRunResult HistoryPruningEngine::runUnderLock(
   bool recovered = false;
   try {
     if (options.dryRun) return planRun(directory, genesisConfig, options, now).result;
+    if (DeferredCheckpoints::pending(directory))
+      return rejectedRun("Recover deferred checkpoints before changing retention.");
     const auto recovery = recoverUnderLock(directory, genesisConfig);
     if (recovery.status == PruningRecoveryStatus::QUARANTINED) {
       return rejectedRun(recovery.reason);
@@ -968,6 +978,10 @@ PruningRunResult HistoryPruningEngine::runUnderLock(
       }
       first = false;
     }
+    // Release pages only after their snapshot names have been durably
+    // removed. An interrupted sweep is retried under this same journal.
+    if (!planned.result.plan.checkpointSnapshotsToPrune.empty())
+      HistoryStore(directory).recoverSnapshotPages(true);
     if (options.crashPoint == PruningCrashPoint::BEFORE_COMMIT) {
       throw std::runtime_error("simulated crash before COMMIT");
     }

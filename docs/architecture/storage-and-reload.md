@@ -180,7 +180,8 @@ the active store follow that selection.
 | `runtime/pending_slashing_evidence/<id>.evidence` | Evidence awaiting inclusion. |
 | `sync/checkpoint.conf` | Optional progress cursor for persistent block synchronization. |
 | `sync/qc/<height>.qc` | Optional finality records saved by finalized-artifact gossip admission. Reload reads the proof in the block artifact. |
-| `history/checkpoints/<height>.checkpoint`, `history/snapshots/<height>.snapshot` | Scheduled checkpoints and full snapshots. Conflicting checkpoint IDs are preserved under `history/checkpoints/conflicts/`. |
+| `history/checkpoints/<height>.checkpoint`, `history/snapshots/<height>.snapshot` | Scheduled checkpoints and local snapshot manifests. Older files contain a complete portable snapshot. Conflicting checkpoint IDs are preserved under `history/checkpoints/conflicts/`. |
+| `history/snapshots/pages/<hash>.page`, `history/snapshots/pages/publishing` | Immutable data shared by [local snapshots](../development/sync-pruning-snapshots.md#local-snapshot-pages) and the marker for an interrupted publication. |
 | `history/archive/commitments/<segment>.segment`, `history/archive/self_audit.nodo` | Segment commitments and local self-audit counters. |
 | `history/pruning/manifest.nodo`, `history/pruning/journal.nodo` | History retention policy and interrupted pruning work. |
 
@@ -276,7 +277,8 @@ and reconcile them before reusing any validator key.
 [FinalizedBlockStore](../../src/node/FinalizedBlockStore.cpp), sync and
 local imports share the [finalization transaction](../../src/node/FinalizationTransaction.cpp).
 The manifest selects one committed tip for a single block or an entire batch.
-A writer holds the history lock through publication and maintenance. Recovery
+Publication, maintenance and recovery each require the history writer lock.
+The daemon releases it between commitment and repeatable work. Recovery
 takes the same lock before opening the history tables.
 
 1. Validate the staged chain against the published parent and authenticated
@@ -288,16 +290,37 @@ takes the same lock before opening the history tables.
 3. Write the immutable artifacts, append the history tables and indices, and
    flush the inactive A/B state slot and the store. Replace the runtime summary
    and next-height consensus state. Replace the manifest **last**.
-4. Remove finalized transactions and superseded sender nonces. Refresh the
-   reports, each due checkpoint in the batch, the latest epoch snapshot when
-   due and the configured pruning policy.
-   Retire the journal after these operations succeed.
+4. Remove finalized transactions and superseded sender nonces. CLI and
+   offline imports finish maintenance before retiring the journal. The
+   daemon first writes `finalization.maintenance.pending` durably with
+   the previous height, its block hash and the target manifest digest.
+   It can then retire the append journal.
+5. The [daemon worker](../../src/node/FinalizationWorker.cpp) processes
+   one immutable range after the tick releases its runtime lock. It checks
+   the selected manifest and parent hash under the history lock, refreshes
+   reports, publishes snapshots and checkpoints, then applies retention.
+   A second batch in the same tick drains its predecessor first. The next
+   tick waits outside the runtime lock before signing. A restart can
+   finish this work even if the append journal has already been removed.
+
+The monetary and treasury reports share a cursor bound to the confirmed
+block and both encodings. Verified unchanged files survive retries without
+a rename. The writer checks both files and publishes the cursor last.
+An interrupted rename still requires the directory durability barrier.
+
+An open chain store can reuse the archive frontier of a verified local
+checkpoint. Publication checks the exact predecessor and certificate and
+rebuilds each newly sealed segment from finalized blocks. A cold store,
+changed directory, interrupted extension or unavailable filesystem watch
+requires independent verification. Audits and standalone verification
+always reconstruct the commitments from the authenticated base.
 
 | Visible outcome | Recovery and signing |
 | --- | --- |
 | Preparation failed with the original manifest | Restore table boundaries and headers, reconcile both lookup indices with the restored block rows, restore the old summary and signed slots, and discard only the new matching artifacts and uncommitted state. A clean rollback permits an exact retry. |
 | Publication or rollback remains uncertain | Halt the signer. Even if the target manifest is visible, its durability may still be unknown. Preserve the directory and reload. |
 | New manifest is durable but maintenance failed | Keep the new tip in memory and report the committed result with a warning. Suspend signing. Reload verifies the committed records, removes spent transactions before admission and retries maintenance. |
+| Optional checkpoint exceeds capacity or lacks a predecessor | Keep the confirmed tip, persist the first deferred height and block dependent pruning. An authenticated reload or subsequent maintenance resumes the missing suffix. |
 | Corrupt journal, conflicting artifacts or unexpected manifest | Refuse startup. Preserve the journal, history and signing record together for diagnosis. |
 
 An automatic snapshot removal can leave **two pending journals**. The

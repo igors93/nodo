@@ -33,31 +33,32 @@ struct ScratchDirectory {
   }
 };
 
-void seedCommitments(const HistoryStore &store, const config::GenesisConfig &genesis,
-                     const config::HistoryParameters &params) {
-  const auto length = params.archiveSegmentBlocks();
-  const auto piece = params.archivePieceBytes();
-  for (std::uint64_t i = 0; i < params.sealedSegmentCount(8); ++i) {
-    const archive::ArchiveSegmentCommitment segment(
-        genesis.networkParameters().chainId(), i, i * length + 1, (i + 1) * length,
-        piece, piece, 1, test::testHash("piece-" + std::to_string(i)),
-        test::testHash("last-" + std::to_string(i)));
-    require(store.saveSegmentCommitment(segment).stored(), "Missing fixture commitment");
-  }
+// Isolated archive input for the locally signed header fixtures. No chain
+// installation, replica authorization or retention decision uses these rows.
+archive::ArchivedBlock fixtureRow(std::uint64_t height,
+                                  const core::AuthenticatedCheckpointHeader &header) {
+  if (height == header.height()) return {header.hash(), header.blockHeader().encode()};
+  const auto bytes = "archive-row-" + std::to_string(height);
+  return {test::testHash(bytes), bytes};
 }
 
 void checkPublication(const config::GenesisConfig &genesis, bool fragmented) {
   const ScratchDirectory temp;
   const HistoryStore store{NodeDataDirectoryConfig(temp.path)};
   const auto params = config::HistoryParameters::developmentLocal();
-  seedCommitments(store, genesis, params);
   const auto header = test::authenticatedHeader(8, genesis);
+  const archive::ArchivedBlockSource source = [&](std::uint64_t h) { return fixtureRow(h, header); };
+  for (std::uint64_t i = 0; i < params.sealedSegmentCount(8); ++i) {
+    const auto built = archive::ArchiveSegmentBuilder::build(
+        params, genesis.networkParameters().chainId(), i, source);
+    require(store.saveSegmentCommitment(built.commitment()).stored(), "Missing fixture commitment");
+  }
   auto replay = header.replayBase()->state();
   replay.parentHeader = header.blockHeader();
   const auto before = FastSyncSnapshot::stateRestorationsForTesting();
   const auto artifacts = CheckpointService::build(
       genesis, params, 8, header.hash(), header.previousHash(), header.timestamp(),
-      replay, header.quorumCertificate(), header.replayBase()->epoch(), store, {});
+      replay, header.quorumCertificate(), header.replayBase()->epoch(), store, source);
   const config::GenesisConfig unrelated(
       genesis.networkParameters(), genesis.genesisTimestamp(), genesis.bootstrapValidators(),
       genesis.genesisAccounts(), "other-genesis");
@@ -152,11 +153,96 @@ void checkPublication(const config::GenesisConfig &genesis, bool fragmented) {
               CheckpointCreationStatus::FAILED,
           "Local readback skipped the stored archive commitments");
 }
+
+void checkArchiveExtension(const config::GenesisConfig &genesis) {
+  const ScratchDirectory temp;
+  const HistoryStore store{NodeDataDirectoryConfig(temp.path)};
+  const auto params = config::HistoryParameters::developmentLocal();
+  const auto first = test::authenticatedHeader(8, genesis);
+  const auto second = test::authenticatedHeader(16, genesis);
+  const auto third = test::authenticatedHeader(24, genesis);
+  std::vector<std::uint64_t> reads;
+  const archive::ArchivedBlockSource source = [&](std::uint64_t h) {
+    reads.push_back(h);
+    return fixtureRow(h, h <= 8 ? first : h <= 16 ? second : third);
+  };
+  const auto build = [&](const core::AuthenticatedCheckpointHeader &header,
+                         const HistoryStore &target,
+                         std::shared_ptr<const VerifiedArchivePrefix> prefix = {}) {
+    auto replay = header.replayBase()->state();
+    replay.parentHeader = header.blockHeader();
+    reads.clear();
+    return CheckpointService::build(
+        genesis, params, header.height(), header.hash(), header.previousHash(), header.timestamp(),
+        replay, header.quorumCertificate(), header.replayBase()->epoch(), target, source, nullptr,
+        nullptr, std::move(prefix));
+  };
+  const auto saved = CheckpointService::persist(store, genesis, build(first, store));
+  require(saved.verifiedArchive && reads.size() == 8, "Missing verified archive prefix");
+  const auto extension = build(second, store, saved.verifiedArchive);
+  require(reads == std::vector<std::uint64_t>{9, 10, 11, 12, 13, 14, 15, 16} &&
+              extension.newSegments.size() == 2, "A verified prefix reread old bodies");
+  const auto cold = build(second, store);
+  require(reads.size() == 16 && extension.checkpoint.encode() == cold.checkpoint.encode() &&
+              extension.snapshotBytes == cold.snapshotBytes,
+          "Archive extension differs from independent reconstruction");
+
+  const ScratchDirectory isolated;
+  const HistoryStore other{NodeDataDirectoryConfig(isolated.path)};
+  require(CheckpointService::persist(other, genesis, build(first, other)).verifiedArchive != nullptr,
+          "Cannot seed an unrelated archive store");
+  require(CheckpointService::persist(other, genesis, extension).status ==
+              CheckpointCreationStatus::FAILED && !other.loadCheckpoint(16),
+          "A different store accepted the process-local archive binding");
+
+  auto published = CheckpointService::persist(store, genesis, extension);
+  require(published.verifiedArchive && CheckpointService::verifyStored(
+              store.directory(), genesis, 16).isAccepted(), published.reason);
+  require(CheckpointService::persist(store, genesis, extension).status ==
+              CheckpointCreationStatus::ALREADY_PRESENT, "Archive retry was not idempotent");
+
+  // A changed generation cannot authorize skipping the prefix, even when
+  // a replacement has identical contents.
+  const auto path = store.segmentCommitmentPath(0);
+  const auto bytes = AtomicFile::readTextFile(path);
+  AtomicFile::writeTextFile(path, bytes);
+  const auto rechecked = build(third, store, published.verifiedArchive);
+  require(!rechecked.prefix && reads.size() == 24,
+          "A replaced archive generation was not independently reconstructed");
+
+  const auto original = store.loadSegmentCommitment(2).value();
+  const archive::ArchiveSegmentCommitment otherPiece(
+      original.chainId(), original.segmentIndex(), original.firstHeight(), original.lastHeight(),
+      original.pieceBytes(), original.totalBytes(), original.pieceCount(), test::testHash("other-piece"),
+      original.lastBlockHash());
+  require(AtomicFile::removeDurable(store.segmentCommitmentPath(2)) &&
+              store.saveSegmentCommitment(otherPiece).stored(), "Cannot alter segment commitment");
+  bool refused = false;
+  try { (void)build(second, store); } catch (const std::logic_error &) { refused = true; }
+  require(refused && !CheckpointService::verifyStored(store.directory(), genesis, 16).isAccepted() &&
+              CheckpointService::persist(store, genesis, extension).status ==
+                  CheckpointCreationStatus::CONFLICT,
+          "A different piece root was adopted from a previous write");
+  require(AtomicFile::removeDurable(store.segmentCommitmentPath(2)) &&
+              store.saveSegmentCommitment(original).stored(), "Cannot restore the new segment");
+  published = CheckpointService::persist(store, genesis, extension);
+  require(published.verifiedArchive != nullptr, published.reason);
+  require(AtomicFile::removeDurable(store.segmentCommitmentPath(0)) &&
+              !CheckpointService::verifyStored(store.directory(), genesis, 16).isAccepted() &&
+              CheckpointService::persist(store, genesis, extension).status ==
+                  CheckpointCreationStatus::FAILED,
+          "Independent archive verification overlooked a missing historical commitment");
+  refused = false;
+  try { (void)build(third, store, published.verifiedArchive); }
+  catch (const std::logic_error &) { refused = true; }
+  require(refused, "A cached frontier concealed a removed historical segment");
+}
 } // namespace
 
 int main() {
   try {
     const auto genesis = config::GenesisRegistry::get("localnet").genesis();
+    checkArchiveExtension(genesis);
     checkPublication(genesis, false);
     // Exceed the per-tree fragment threshold in the genesis allocation
     // alone. No blocks or historical transfers are needed for this fixture.

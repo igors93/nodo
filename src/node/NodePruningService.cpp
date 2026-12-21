@@ -1,4 +1,5 @@
 #include "node/NodePruningService.hpp"
+#include "FinalizationWorker.hpp"
 
 #include "node/FastSyncSnapshotStore.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
@@ -346,7 +347,8 @@ NodePruningResult NodePruningService::applyConfiguredPolicy(
   try {
     const storage::HistoryWriteLock lock(directory.rootPath());
     CertifiedBlockAlarm::requireClear(directory);
-    if (std::filesystem::exists(std::filesystem::symlink_status(
+    if (finalization::Worker::pending(directory) ||
+        std::filesystem::exists(std::filesystem::symlink_status(
             FinalizedBlockStore::commitJournalPath(directory))))
       return NodePruningResult::rejected("Finalization recovery required before pruning.");
     const auto tip = manifest.latestBlockHeight();

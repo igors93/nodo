@@ -103,6 +103,28 @@ misordered or unevenly partitioned fragments and independently replays
 signed monetary events. An oversized aggregate cannot be installed or
 used to justify pruning. Network retrieval still requires item 5.3.
 
+### Local snapshot pages
+
+Back up the complete `history/snapshots/` directory together with its
+checkpoints while the node is stopped. A single `<height>.snapshot` can
+reference pages shared by several heights. Each installed checkpoint
+generation has its own directory. Preserve the pages there as well.
+
+[HistoryStore](../../src/node/history/SnapshotPages.cpp) reads both the
+original portable files and local `NDOPAGE1` manifests. A publication
+writes a recovery marker, stores changed pages by content hash and
+atomically publishes the manifest last. The manifest binds the height,
+portable length and ordered page descriptors. Fragments below 256 bytes
+are inline. Each external page contains at most 64 KiB.
+
+`HistoryStore::streamSnapshot` checks the portable length before emitting
+bytes and verifies each referenced page. Discard partial output on error.
+`snapshotDigest` groups these same bytes into the network's canonical
+chunks for the V1 Merkle root. Local page boundaries do not affect the
+checkpoint ID. The [page tests](../../tests/node/history/SnapshotPagesTests.cpp)
+compare both layouts, digests, size limits and recovery after interrupted
+writes and removals. The trusted checkpoint and QC checks below still apply.
+
 ## Bootstrap from a checkpoint
 
 `nodo checkpoint verify-bootstrap` reads **local files** from
@@ -219,6 +241,19 @@ for removal. Check `mode` and the `pruning` fields in `storage status`.
 | `prunedHeight`, `bodyDeletionBlocked` | Physical body deletion stays blocked with `prunedHeight` equal to zero. |
 | `journalPending` | A pruning journal remains on disk. Reload to recover before relying on the inventory. |
 
+The top-level `maintenancePending` flag indicates an outstanding daemon
+handoff. `checkpoints.firstDeferredHeight` identifies the first scheduled
+checkpoint awaiting recovery, or zero when the queue is clear. The node
+logs the height and cause when it writes `history/checkpoint.deferred`.
+Keep this file and the retained snapshots together. After restoring export
+capacity, use `nodo node reload` with the daemon stopped or let normal
+finalization resume. Each pass recovers up to two heights in order. A
+missing predecessor moves the cursor back before new checkpoints can
+be published. Each completed height must pass independent verification
+before the cursor advances. The node blocks pruning until recovery
+finishes. An explicit `nodo checkpoint backfill` replays the full retained
+history. An audit alone does not clear the deferred cursor.
+
 At localnet height 40, a 16-block window includes heights 25 through 40.
 With a genesis installation, height 0 also remains queryable. A query for
 block 24 by height or hash returns `PRUNED`, and height 41 returns
@@ -299,8 +334,11 @@ successful rehearsal nor `archive self-audit` enables body deletion.
 [HistoryPruningEngine](../../src/node/history/HistoryPruningEngine.cpp)
 and finalization share the history writer lock. A run durably records
 `history/pruning/journal.nodo` before removing eligible `.snapshot`
-or `.fastsnap` files. It atomically publishes `history/pruning/manifest.nodo`
-and then retires the journal. Recovery rejects block and index paths.
+or `.fastsnap` files. After durable removal of eligible snapshot names,
+it collects only pages unreferenced by every surviving manifest. An
+interruption repeats this check before committing the retention change.
+It atomically publishes `history/pruning/manifest.nodo` and then retires
+the journal. Recovery rejects block and index paths.
 
 The [interruption test](../../tests/node/history/PruningTests.cpp) stops
 the process after publication of the journal and manifest, after each

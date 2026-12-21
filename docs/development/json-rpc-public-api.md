@@ -156,7 +156,9 @@ and `limit`. The checkpoint query selects the latest stored checkpoint
 unless given `height`. An empty checkpoint store yields `NOT_FOUND`.
 A checkpoint can remain accessible after snapshot removal. Check
 `snapshotStatus` in its result alongside `snapshotAvailable`. A local
-regular snapshot file within the configured size bounds gives `FOUND`.
+regular snapshot file with a portable length within the configured
+bounds gives `FOUND`. For paged snapshots the node checks the local
+manifest and its checksum. The query does not read every shared page.
 An absent snapshot recorded in the committed pruning manifest gives
 `PRUNED`. Any other missing snapshot gives `NOT_FOUND`, including gaps
 from older manifests that only recorded a count. Availability reports

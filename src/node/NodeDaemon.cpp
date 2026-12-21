@@ -1,5 +1,6 @@
 #include "utils/Logger.hpp"
 #include "node/NodeDaemon.hpp"
+#include "FinalizationWorker.hpp"
 
 #include <iostream>
 #include <mutex>
@@ -80,6 +81,8 @@ void NodeDaemon::tick(std::int64_t now) {
   if (!m_running.load()) {
     return;
   }
+  finalization::Worker::Tick work(*m_orchestrator.m_maintenance);
+  if (!m_running.load() || !m_orchestrator.isRunning()) return;
   m_orchestrator.tick(now);
   {
     std::lock_guard<std::mutex> lock(m_orchestrator.runtimeMutex());

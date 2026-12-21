@@ -1,4 +1,5 @@
 #include "../common/HistoryChainFixture.hpp"
+#include "../../src/node/FinalizationWorker.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/Signer.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
@@ -16,9 +17,11 @@
 #include <asio.hpp>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -91,7 +94,10 @@ void syncToTip(const HistoryChainFixture &source, const HistoryChainFixture &tar
       PersistentSyncStatus::COMPLETE, local.peerId(), now);
   const auto first = runtime.blockchain().nextHeight();
   const auto last = source.height();
+  finalization::Worker worker;
   for (auto h = first; h <= last; ++h) {
+    std::optional<finalization::Worker::Tick> work(std::in_place, worker);
+    require(work->ready(), "Previous maintenance failed.");
     const auto artifact = source.artifact(h);
     const auto &block = artifact.block();
     PersistentBlockSyncItem item(h, block.hash(), block.previousHash(), block.encode(),
@@ -102,7 +108,34 @@ void syncToTip(const HistoryChainFixture &source, const HistoryChainFixture &tar
     require(applied.applied() && applied.checkpoint() && runtime.blockchain().tipHeight() == h,
             applied.reason());
     cursor = *applied.checkpoint();
+    const auto dir = target.directory();
+    require(finalization::Worker::pending(dir) &&
+                !std::filesystem::exists(FinalizedBlockStore::commitJournalPath(dir)),
+            "Daemon handoff failed to separate maintenance from the commit.");
+    if (h == first) {
+      const auto path = dir.rootPath() / "finalization.maintenance.pending";
+      auto bytes = AtomicFile::readTextFile(path);
+      bytes.back() ^= 1;
+      AtomicFile::writeTextFile(path, bytes);
+      work.reset(); // Let the consumer observe the damaged handoff.
+      for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        finalization::Worker::Tick blocked(worker);
+        require(!blocked.ready(), "Failed maintenance allowed a later signing tick.");
+      }
+      worker.stop();
+      require(!RuntimeStateLoader::loadFromDataDirectory(dir, target.genesis(), local).loaded() &&
+                  finalization::Worker::pending(dir),
+              "Invalid maintenance marker was ignored or removed.");
+      bytes.back() ^= 1;
+      AtomicFile::writeTextFile(path, bytes);
+      const auto restarted = RuntimeStateLoader::loadFromDataDirectory(dir, target.genesis(), local);
+      require(restarted.loaded() && !finalization::Worker::pending(dir) &&
+                  restarted.manifest().latestBlockHash() == block.hash(),
+              "Recovery lost the pending batch or changed finality. " + restarted.reason());
+    }
   }
+  worker.stop();
+  require(!finalization::Worker::pending(target.directory()), "Shutdown lost queued maintenance.");
   require(reports(target) == reports(source), "Sync changed report bytes for the same history.");
   audit(target);
 }
@@ -138,9 +171,36 @@ void testPublicationParity() {
   require(!target.cli({"chain", "audit", "--data-dir", target.path().string()}).success(),
           "Audit accepted invalid treasury evidence.");
   refresh();
-  std::filesystem::remove(dir.runtimeDirectoryPath() / "epoch_reports.cursor");
-  refresh();
-  refresh();
+  const auto cursor = dir.epochMonetaryReportPath().parent_path() / "epoch_reports.cursor";
+  const auto money = dir.epochMonetaryReportPath().filename();
+  const auto treasury = dir.epochTreasuryReportPath().filename();
+  using Writes = std::vector<std::filesystem::path>;
+  const auto observe = [&](bool interrupt) {
+    static Writes writes;
+    static bool stop;
+    stop = interrupt;
+    writes.clear();
+    AtomicFile::setFaultHookForTesting([](std::string_view step, const std::filesystem::path &path) {
+      if (step != "atomic.rename") return;
+      writes.push_back(path.filename());
+      if (stop) throw std::runtime_error("Interrupted epoch projection.");
+    });
+    bool failed = false;
+    try { refresh(); }
+    catch (...) { failed = true; }
+    AtomicFile::setFaultHookForTesting(nullptr);
+    require(failed == interrupt, "Unexpected epoch projection result.");
+    return writes;
+  };
+  AtomicFile::removeDurable(cursor);
+  require(observe(false) == Writes{cursor.filename()} && observe(false).empty(),
+          "Verified report files were unnecessarily rewritten.");
+  AtomicFile::removeDurable(cursor);
+  AtomicFile::writeTextFile(dir.epochMonetaryReportPath(), old.first);
+  AtomicFile::writeTextFile(dir.epochTreasuryReportPath(), "invalid");
+  require(observe(true) == Writes{money} && !std::filesystem::exists(cursor) &&
+              observe(false) == Writes{treasury, cursor.filename()} && observe(false).empty(),
+          "Interrupted projection lost a durability barrier or published the cursor early.");
   audit(target);
 }
 

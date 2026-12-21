@@ -1,14 +1,18 @@
-// Measures one certified commit at increasing heights through the real
-// production, certification and persistence paths. See
-// docs/development/testing-strategy.md.
+// See docs/development/testing-strategy.md for the measured stages and units.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "FinalizationStatistics.hpp"
 #include "../tests/common/ConsensusPhaseTestFixtures.hpp"
 
+#include "config/HistoryParameters.hpp"
 #include "consensus/QuorumCertificate.hpp"
 #include "consensus/ValidatorVoteBuilder.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/RuntimeBlockPipeline.hpp"
+#include "node/ValidatorSetSchedule.hpp"
 #include "node/consensus/BlockProductionPhase.hpp"
 
 #include <algorithm>
@@ -18,7 +22,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,7 +34,11 @@
 #include <psapi.h>
 #else
 #include <fstream>
+#include <sys/resource.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 #endif
 
 namespace {
@@ -48,8 +58,19 @@ void operator delete(void *pointer, std::size_t) noexcept { std::free(pointer); 
 namespace {
 
 using namespace nodo;
+using node::FinalizationStage;
 using Clock = std::chrono::steady_clock;
 constexpr std::int64_t kTime = 1900000000;
+
+node::FinalizationMetrics::Reading readCounters() noexcept {
+  return {Clock::now(), g_allocated.load(std::memory_order_relaxed)};
+}
+
+template <class Operation>
+auto measure(FinalizationStage stage, Operation operation) {
+  node::FinalizationStageTimer timer(stage);
+  return operation();
+}
 
 std::uint64_t bytesWritten() {
 #ifdef _WIN32
@@ -70,23 +91,70 @@ std::uint64_t bytesWritten() {
 #endif
 }
 
-std::uint64_t residentBytes() {
+struct Memory {
+  std::uint64_t resident, peak;
+};
+
+Memory memoryBytes() {
 #ifdef _WIN32
   PROCESS_MEMORY_COUNTERS counters{};
   counters.cb = sizeof(counters);
-  return K32GetProcessMemoryInfo(GetCurrentProcess(), &counters,
-                                 sizeof(counters))
-             ? static_cast<std::uint64_t>(counters.WorkingSetSize)
-             : 0;
+  if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) {
+    throw std::runtime_error("Cannot measure working set");
+  }
+  return {counters.WorkingSetSize, counters.PeakWorkingSetSize};
+#else
+  rusage usage{};
+  if (getrusage(RUSAGE_SELF, &usage) != 0) {
+    throw std::runtime_error("Cannot measure peak RSS");
+  }
+#ifdef __APPLE__
+  mach_task_basic_info_data_t info{};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) {
+    throw std::runtime_error("Cannot measure resident memory");
+  }
+  return {info.resident_size, static_cast<std::uint64_t>(usage.ru_maxrss)};
 #else
   std::ifstream input("/proc/self/statm");
   std::uint64_t sizePages = 0, rssPages = 0;
-  if (input >> sizePages >> rssPages) {
-    const long pageSize = ::sysconf(_SC_PAGESIZE);
-    return pageSize > 0 ? rssPages * static_cast<std::uint64_t>(pageSize) : 0;
+  const long pageSize = ::sysconf(_SC_PAGESIZE);
+  if (!(input >> sizePages >> rssPages) || pageSize <= 0) {
+    throw std::runtime_error("Cannot measure resident memory");
   }
-  return 0;
+  return {rssPages * static_cast<std::uint64_t>(pageSize),
+          static_cast<std::uint64_t>(usage.ru_maxrss) * 1024};
 #endif
+#endif
+}
+
+void report(const char *group, const char *stage,
+            const benchmark::StageDistribution &data) {
+  std::printf("# %-9s %-15s %8llu %8llu", group, stage,
+              static_cast<unsigned long long>(data.heights),
+              static_cast<unsigned long long>(data.calls));
+  if (!data.heights) {
+    std::puts(" - - - - - - - -");
+    return;
+  }
+  std::printf(" %.6f %.6f %.6f %.6f %.6f %llu %.3f %.3f\n",
+              static_cast<double>(data.totalNs / data.heights) / 1e6,
+              data.percentile(50) / 1e6, data.percentile(95) / 1e6,
+              data.percentile(99) / 1e6, data.maximumNs / 1e6,
+              static_cast<unsigned long long>(data.slowestHeight),
+              static_cast<double>(data.allocatedBytes) / (1024 * 1024),
+              data.maxAllocatedBytes / 1024.0);
+}
+
+void report(const char *name, const benchmark::StageStatistics::Group &group) {
+  constexpr const char *labels[] = {"production", "commit", "snapshot_export",
+                                     "verification", "maintenance"};
+  static_assert(std::size(labels) == benchmark::StageStatistics::stageCount);
+  for (std::size_t i = 0; i < std::size(labels); ++i) {
+    report(name, labels[i], group.stages[i]);
+  }
+  report(name, "commit_total", group.commitTotal);
 }
 
 struct Sample {
@@ -157,19 +225,25 @@ int main(int argc, char **argv) {
   const crypto::Signer signer(validator, provider);
   const auto context = crypto::ProtocolCryptoContext::fromNetworkName(
       genesis.networkParameters().networkName());
+  const auto history = config::HistoryParameters::forNetwork(
+      genesis.networkParameters().networkName());
+  const auto baseline = durable ? benchmark::storeBytes(path) : 0;
+  auto statistics = std::make_unique<benchmark::StageStatistics>();
   constexpr std::size_t kWindow = 15;
   std::vector<Sample> window;
   crypto::Hash256 firstHash, firstTx;
   const auto absent = crypto::sha256("missing-benchmark-id");
-  std::printf("height commit_ms produce_ms alloc_kib written_kib rss_mib blk_mem fin_mem val_mem sup_mem hash_us tx_us miss_us\n");
+  std::printf("height commit_ms produce_ms alloc_kib written_kib rss_mib blk_mem fin_mem val_mem sup_mem hash_us tx_us miss_us peak_mib store_mib growth_mib\n");
   for (std::uint64_t height = 1; height <= limit; ++height) {
     const auto now = kTime + static_cast<std::int64_t>(height) * 10;
     test::admitConsensusTestTransfer(runtime, user, height, now);
     Sample sample;
-    auto start = Clock::now();
-    const auto candidate = consensus::BlockProductionPhase::produce(
-        runtime, node::RuntimeBlockPipelineConfig(10, 1, 1, now + 1));
-    sample.produceMs = elapsed(start);
+    node::FinalizationMetrics metrics(readCounters);
+    const auto candidate = measure(FinalizationStage::Production, [&] {
+      return consensus::BlockProductionPhase::produce(
+          runtime, node::RuntimeBlockPipelineConfig(10, 1, 1, now + 1));
+    });
+    sample.produceMs = metrics[FinalizationStage::Production].elapsed.count() / 1e6;
     check(candidate.produced(), candidate.reason());
     const auto &block = candidate.block();
     const auto &set = runtime.validatorSetHistory().setAt(height);
@@ -179,14 +253,22 @@ int main(int argc, char **argv) {
         set, context.policy(), context.signatureProvider(), 2, 3);
     check(qc.certified(), qc.reason());
     const auto written = bytesWritten();
-    const auto allocated = g_allocated.load();
-    start = Clock::now();
-    const auto result = node::RuntimeBlockPipeline::commitCertifiedBlock(
-        runtime, block, qc.certificate(), now + 3, durable ? &directory : nullptr);
-    sample.commitMs = elapsed(start);
-    sample.allocated = g_allocated.load() - allocated;
-    sample.written = bytesWritten() - written;
-    check(result.finalized(), result.reason());
+    const auto before = readCounters();
+    const auto result = measure(FinalizationStage::Commit, [&] {
+      return node::RuntimeBlockPipeline::commitCertifiedBlock(
+          runtime, block, qc.certificate(), now + 3, durable ? &directory : nullptr);
+    });
+    const auto after = readCounters();
+    const auto commitTime = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        after.time - before.time);
+    sample.commitMs = commitTime.count() / 1e6;
+    sample.allocated = after.allocatedBytes - before.allocatedBytes;
+    const auto writtenAfter = bytesWritten();
+    sample.written = writtenAfter >= written ? writtenAfter - written : 0;
+    check(result.finalized() && !result.maintenancePending(), result.reason());
+    const bool scheduled = history.isCheckpointHeight(height) ||
+                           node::ValidatorSetSchedule::isBoundary(height);
+    statistics->record(height, scheduled, metrics, {commitTime, sample.allocated, 1});
     if (height == 1) {
       firstHash = block.hash();
       check(result.finalizedTransactionIds().size() == 1, "expected one transfer");
@@ -197,7 +279,7 @@ int main(int argc, char **argv) {
     if (window.size() > kWindow) {
       window.erase(window.begin());
     }
-    if (power && height >= 16) {
+    if ((power && height >= 16) || height == limit) {
       // Keep opening the view and finding the target IDs outside the timer.
       // Zero-capacity caches force a disk index probe even on repeated hits.
       auto chain = runtime.blockchain();
@@ -208,7 +290,7 @@ int main(int argc, char **argv) {
       }
       std::vector<LookupSample> queries(kWindow);
       for (auto &query : queries) {
-        start = Clock::now();
+        auto start = Clock::now();
         const auto byHash = chain.blockByHash(firstHash);
         query.hashUs = elapsed(start) * 1000;
         check(byHash && byHash->index() == 1, "historical hash lookup failed");
@@ -222,24 +304,30 @@ int main(int argc, char **argv) {
         query.missingUs = elapsed(start) * 1000;
         check(!missing, "absent transaction was returned");
       }
-      const double rssMib =
-          static_cast<double>(residentBytes()) / (1024.0 * 1024.0);
-      std::printf("%6llu %9.3f %10.3f %9.0f %11.1f %7.1f %7zu %7zu %7zu %7zu %8.1f %8.1f %8.1f\n",
+      constexpr double mib = 1024.0 * 1024.0;
+      const auto store = durable ? benchmark::storeBytes(path) : 0;
+      const auto memory = memoryBytes();
+      std::printf("%6llu %9.3f %10.3f %9.0f %11.1f %7.1f %7zu %7zu %7zu %7zu %8.1f %8.1f %8.1f %8.1f %.3f %.3f\n",
                   static_cast<unsigned long long>(height),
                   median(window, &Sample::commitMs), median(window, &Sample::produceMs),
                   static_cast<double>(median(window, &Sample::allocated)) / 1024,
                   static_cast<double>(median(window, &Sample::written)) / 1024,
-                  rssMib,
+                  memory.resident / mib,
                   runtime.blockchain().inMemoryBlockCount(),
                   runtime.finalizationRegistry().inMemoryRecordCount(),
                   runtime.validatorSetHistory().inMemorySetCount(),
                   runtime.supplyState().inMemoryDeltaCount(),
                   median(queries, &LookupSample::hashUs),
                   median(queries, &LookupSample::txUs),
-                  median(queries, &LookupSample::missingUs));
+                  median(queries, &LookupSample::missingUs),
+                  memory.peak / mib, store / mib,
+                  (static_cast<double>(store) - static_cast<double>(baseline)) / mib);
       std::fflush(stdout);
     }
   }
+  std::puts("# group stage heights calls mean_ms p50_ms p95_ms p99_ms max_ms slowest_height alloc_total_mib max_alloc_kib");
+  report("ordinary", statistics->ordinary);
+  report("scheduled", statistics->scheduled);
   if (durable) {
     std::filesystem::remove_all(path);
   }

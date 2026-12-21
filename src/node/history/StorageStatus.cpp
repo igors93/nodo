@@ -1,4 +1,6 @@
 #include "node/history/StorageStatus.hpp"
+#include "node/history/DeferredCheckpoints.hpp"
+#include "../FinalizationWorker.hpp"
 
 #include "config/HistoryParameters.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
@@ -122,6 +124,10 @@ StorageStatusReport::collect(const NodeDataDirectoryConfig &directory) {
   const std::vector<std::uint64_t> checkpoints = store.checkpointHeights();
   report.checkpointCount = checkpoints.size();
   report.checkpointConflicts = store.conflictCount();
+  report.maintenancePending = finalization::Worker::pending(directory);
+  if (manifest.loaded())
+    report.firstDeferredCheckpoint =
+        DeferredCheckpoints::firstMissing(directory, manifest.manifest()).value_or(0);
   const auto snapshots = store.snapshotHeights();
   report.checkpointSnapshots = snapshots.size();
   const auto pin = manifest.loaded() ? manifest.manifest().checkpointHeight() : 0;
@@ -215,7 +221,7 @@ StorageStatusReport::collect(const NodeDataDirectoryConfig &directory) {
       usageOf("blocks", directory.blocksDirectoryPath(), false),
       usageOf("checkpoints", directory.checkpointsDirectoryPath(), true),
       usageOf("checkpoint_snapshots",
-              directory.checkpointSnapshotsDirectoryPath(), false),
+              directory.checkpointSnapshotsDirectoryPath(), true),
       usageOf("archive", directory.archiveDirectoryPath(), true),
       usageOf("legacy_fast_sync_snapshots",
               directory.fastSyncSnapshotsDirectoryPath(), false),
@@ -247,7 +253,9 @@ std::string StorageStatusReport::serializeJson() const {
       << ",\"ageBlocks\":" << checkpointAgeBlocks
       << ",\"nextHeight\":" << nextCheckpointHeight
       << ",\"snapshots\":" << checkpointSnapshots
+      << ",\"firstDeferredHeight\":" << firstDeferredCheckpoint
       << ",\"conflicts\":" << checkpointConflicts << "}"
+      << ",\"maintenancePending\":" << (maintenancePending ? "true" : "false")
       << ",\"pruning\":{\"prunedHeight\":" << prunedHeight
       << ",\"firstRetainedHeight\":" << firstRetainedHeight
       << ",\"retentionBlocks\":" << retentionBlocks
@@ -284,6 +292,8 @@ std::string StorageStatusReport::serializeText() const {
       << "Latest checkpoint id: "
       << (latestCheckpointId.empty() ? "NONE" : latestCheckpointId) << "\n"
       << "Checkpoint snapshots: " << checkpointSnapshots << "\n"
+      << "First deferred checkpoint: " << firstDeferredCheckpoint << "\n"
+      << "Maintenance pending: " << (maintenancePending ? "yes" : "no") << "\n"
       << "Checkpoint conflicts: " << checkpointConflicts << "\n"
       << "First height in RPC history window: " << firstRetainedHeight << "\n"
       << "RPC body retention (0 = all available): " << retentionBlocks << "\n"

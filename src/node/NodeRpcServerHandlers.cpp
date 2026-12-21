@@ -1100,17 +1100,15 @@ std::string NodeRpcServer::handleCheckpoint(const std::string &height) const {
       }
     }
     // A snapshot may be absent while its checkpoint remains verifiable.
-    // Check one path and the committed removal log, never scan all snapshots
-    // or allocate the snapshot payload just to advertise availability.
+    // Check the bounded local descriptor and the committed removal log.
+    // Its own file size is unrelated to the portable transfer limit.
     const auto path = selected.snapshotPath(target);
     const auto status = std::filesystem::symlink_status(path);
     const bool snapshot = std::filesystem::is_regular_file(status);
     if (std::filesystem::exists(status) && !snapshot)
       return jsonError("Invalid checkpoint snapshot path.");
-    if (snapshot) {
-      const auto size = std::filesystem::file_size(path);
-      if (!size || size > params.maxSnapshotBytes()) return jsonError("Invalid snapshot size.");
-    }
+    if (snapshot && !selected.snapshotByteSize(target, params.maxSnapshotBytes()))
+      return jsonError("Invalid snapshot size.");
     const bool pruned = !snapshot && !atBase &&
                         HistoryPruningEngine::snapshotPruned(*m_dataDirectory, target);
     if (!pinned->matchesStorage(*m_dataDirectory))

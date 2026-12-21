@@ -27,6 +27,11 @@
 #include <utility>
 #include <vector>
 
+namespace nodo::node {
+class CheckpointService;
+class VerifiedArchivePrefix;
+}
+
 namespace nodo::storage {
 
 /*
@@ -202,6 +207,9 @@ public:
   std::uint64_t openingReadCount() const { return m_openingReadCount; }
 
 private:
+  friend class node::CheckpointService;
+  // One verified archive frontier per open store, protected by m_mutex.
+  std::shared_ptr<const node::VerifiedArchivePrefix> m_verifiedArchive;
   struct BinaryFile {
     std::filesystem::path path;
 #ifdef _WIN32

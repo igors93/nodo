@@ -43,6 +43,7 @@ class DiscoveryService;
 }
 
 namespace nodo::node {
+namespace finalization { class Worker; }
 
 /*
  * NodeOrchestratorConfig holds all the parameters needed to start a node.
@@ -267,6 +268,8 @@ private:
   const crypto::SignatureProvider &m_provider;
 
   // Core state (populated in start())
+  friend class NodeDaemon;
+  std::unique_ptr<finalization::Worker> m_maintenance;
   std::unique_ptr<NodeRuntime> m_runtime;
   std::unique_ptr<TcpTestnetNodeRuntime> m_tcpRuntime;
   std::unique_ptr<consensus::ConsensusEventLoop> m_consensusLoop;

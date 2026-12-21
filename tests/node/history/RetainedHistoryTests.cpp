@@ -3,10 +3,13 @@
 
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "node/EpochParticipation.hpp"
+#include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/RuntimeStateLoader.hpp"
+#include "node/SnapshotCapacity.hpp"
 #include "node/consensus/DurableVote.hpp"
 #include "node/history/CheckpointService.hpp"
+#include "node/history/DeferredCheckpoints.hpp"
 #include "node/history/RetainedHistory.hpp"
 #include "storage/AtomicFile.hpp"
 #include "storage/HistoryWriteLock.hpp"
@@ -83,6 +86,56 @@ template <class F> void mustReject(F check, std::string_view reason) {
 void interruptSnapshotRemoval(std::string_view event, const fs::path &path) {
   if (event == "atomic.remove" && path.filename() == "8.snapshot")
     throw std::runtime_error("interrupted after retiring the first checkpoint snapshot");
+}
+
+void deferredBatch(const Fixture &source) {
+  const Fixture target;
+  const auto &dir = target.dir;
+  const HistoryStore original(source.dir), restored(dir);
+  const auto limits = config::HistoryParameters::developmentLocal();
+  const auto first = [&] {
+    return DeferredCheckpoints::firstMissing(dir, NodeDataDirectory::loadManifest(dir).manifest());
+  };
+  {
+    const ScopedCheckpointExportLimit budget(1024);
+    auto staged = target.load().runtime();
+    std::vector<RuntimeBlockPipelineResult> batch;
+    for (std::uint64_t h = 1; h <= 27; ++h) {
+      const auto artifact = FinalizedBlockArtifactCodec::readBlockArtifactFile(
+          FinalizedBlockStore::blockFilePath(source.dir, h));
+      auto accepted = RuntimeBlockPipeline::stageCertifiedBlock(
+          staged, artifact.block(), artifact.quorumCertificate(),
+          artifact.finalizedRecord().finalizedAt(), dir, batch);
+      require(accepted.finalized(), accepted.reason());
+      batch.push_back(std::move(accepted));
+    }
+    const auto saved = FinalizedBlockStore::persistBatch(dir, staged, batch, start + 271);
+    require(saved.success() && !saved.maintenancePending() && first() == 8 &&
+                target.load().manifest().latestBlockHeight() == 27 &&
+                restored.checkpointHeights().empty(),
+            "A small export budget lost the batch or its first scheduled height.");
+  }
+  const auto marker = dir.historyDirectoryPath() / "checkpoint.deferred";
+  auto bytes = AtomicFile::readTextFile(marker);
+  bytes.back() ^= 1;
+  AtomicFile::writeTextFile(marker, bytes);
+  mustReject([&] { (void)target.load(); }, "Corrupt recovery cursor accepted");
+  bytes.back() ^= 1;
+  AtomicFile::writeTextFile(marker, bytes);
+  (void)target.load(true);
+  require(first() == 8 && restored.checkpointHeights().empty(),
+          "Independent replay repaired the evidence it should inspect.");
+  (void)target.load();
+  require(first() == 24 && restored.checkpointHeights() == std::vector<std::uint64_t>{8, 16},
+          "Recovery exceeded its per-pass limit or skipped a checkpoint.");
+  (void)target.load();
+  require(!first(), "Recovery left a stale alert.");
+  for (const auto h : {8u, 16u, 24u}) {
+    require(CheckpointService::verifyStored(dir, target.genesis, h).isAccepted() &&
+                original.loadSnapshotBytes(h, limits.maxSnapshotBytes()) ==
+                    restored.loadSnapshotBytes(h, limits.maxSnapshotBytes()),
+            "Recovered checkpoint differs from independent replay.");
+  }
 }
 
 void run() {
@@ -267,6 +320,7 @@ void run() {
               archive.recordById(ids.front()).status == Status::FOUND &&
               history.snapshotHeights() == std::vector<std::uint64_t>{8, 16, 24},
           "archive reopening or independent replay lost history");
+  deferredBatch(f);
 }
 } // namespace
 

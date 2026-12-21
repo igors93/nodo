@@ -3,6 +3,8 @@
 #include "node/BlockTransportCapacity.hpp"
 #include "AuthenticatedAccountTip.hpp"
 #include "FinalizationTransaction.hpp"
+#include "FinalizationWorker.hpp"
+#include "node/FinalizationMetrics.hpp"
 
 #include "consensus/ConsensusRecoveryStore.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
@@ -10,12 +12,12 @@
 #include "node/CommittedEpochReports.hpp"
 #include "node/FastSyncSnapshotService.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
-#include "node/NodePruningService.hpp"
 #include "node/PersistentBlockStateSync.hpp"
 #include "node/PersistentMempoolStore.hpp"
 #include "node/ProtocolStateTransition.hpp"
 #include "node/ValidatorSetSchedule.hpp"
-#include "node/history/CheckpointService.hpp"
+#include "node/history/DeferredCheckpoints.hpp"
+#include "node/history/HistoryPruningEngine.hpp"
 #include "node/history/RetainedHistory.hpp"
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
@@ -195,12 +197,16 @@ struct FinalizedTransactions {
   }
 };
 
-void maintenance(const NodeDataDirectoryConfig &dir, const NodeRuntime &runtime,
-                 const NodeRuntimeManifest &manifest, std::uint64_t previousHeight) {
+} // namespace
+
+void maintainUnderLock(const NodeDataDirectoryConfig &dir, const NodeRuntime &runtime,
+                       const NodeRuntimeManifest &manifest, std::uint64_t previousHeight) {
+  FinalizationStageTimer timer(FinalizationStage::Maintenance);
   CommittedEpochReports::refresh(dir, runtime, manifest);
   try {
     const auto &chain = runtime.blockchain();
     if (ValidatorSetSchedule::isBoundary(chain.tipHeight())) {
+      FinalizationStageTimer snapshotTimer(FinalizationStage::SnapshotExport);
       const auto snapshot = FastSyncSnapshotService::buildSnapshot(runtime, chain.tipTimestamp());
       const PersistentSnapshotSyncManifest epoch(
           manifest.chainId(), chain.tipHeight(), chain.tipHash(), manifest.latestStateRoot(),
@@ -210,27 +216,14 @@ void maintenance(const NodeDataDirectoryConfig &dir, const NodeRuntime &runtime,
       }
       AtomicFile::writeTextFile(dir.epochSnapshotManifestPath(), epoch.serialize());
     }
-    CheckpointService::persistIntermediateCheckpoints(dir, runtime, previousHeight);
-    const auto cp = CheckpointService::onBlockFinalized(dir, runtime);
-    if (cp.status == CheckpointCreationStatus::FAILED ||
-        cp.status == CheckpointCreationStatus::CONFLICT) {
-      throw std::runtime_error("Checkpoint creation failed: " + cp.reason);
-    }
-    if (cp.status != CheckpointCreationStatus::SKIPPED) {
-      const auto pruning = NodePruningService::applyAfterFinalizationUnderLock(
-          dir, manifest, runtime.config().genesisConfig(), previousHeight);
-      if (!pruning.success()) throw std::runtime_error("Pruning failed: " + pruning.reason());
-    }
   } catch (const SnapshotCapacityExceeded &error) {
     // The paged tip is durable and was validated before the manifest.
     // Keep all older recovery material when no replacement can be exported.
     utils::log(utils::LogLevel::WARN, "FinalizationTransaction")
-        << "Snapshot deferred at height " << runtime.blockchain().tipHeight() << ". " << error.what() << std::endl;
+        << "Epoch cache deferred at height " << runtime.blockchain().tipHeight() << ". " << error.what() << std::endl;
   }
-  AtomicFile::removeDurable(FinalizedBlockStore::commitJournalPath(dir));
+  DeferredCheckpoints::maintainUnderLock(dir, runtime, manifest, previousHeight);
 }
-
-} // namespace
 
 bool isAppendJournal(const std::string &bytes) {
   return bytes.starts_with(magic);
@@ -253,6 +246,7 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
   // The history writer lock also excludes policy changes. A single manifest
   // rename advances the height fence of both logical index ranges.
   try {
+    Worker::beforePublish(dir, parent);
     const auto policy = HistoryPruningEngine::loadManifest(dir);
     (void)RetainedHistory::firstHeight(parent, policy);
     RetainedHistory::checkAnchor(chain, policy);
@@ -416,7 +410,11 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
   }
   try {
     transactions.cleanup(dir);
-    maintenance(dir, runtime, journal.target, journal.parent.latestBlockHeight());
+    // CLI and offline callers wait for projections. The daemon durably
+    // hands off the exact range before retiring the append journal.
+    if (!Worker::schedule(dir, runtime, journal.target, journal.parent))
+      maintainUnderLock(dir, runtime, journal.target, journal.parent.latestBlockHeight());
+    AtomicFile::removeDurable(pending);
   } catch (const std::exception &error) {
     runtime.markEpochPublished();
     return Result::stored(journal.target, tipPath,
@@ -483,12 +481,17 @@ void recover(const NodeDataDirectoryConfig &dir, const std::string &bytes) {
 void finishRecovery(const NodeDataDirectoryConfig &dir, const NodeRuntime &runtime,
                     const NodeRuntimeManifest &manifest) {
   const auto path = FinalizedBlockStore::commitJournalPath(dir);
-  if (!regular(path)) return;
+  if (!regular(path)) {
+    Worker::recover(dir, runtime, manifest);
+    return;
+  }
   const auto journal = Journal::decode(AtomicFile::readTextFile(path));
   if (journal.target.toFileContents() != manifest.toFileContents()) {
     throw std::runtime_error("Finalization journal changed during reload.");
   }
-  maintenance(dir, runtime, manifest, journal.parent.latestBlockHeight());
+  if (Worker::pending(dir)) Worker::recover(dir, runtime, manifest);
+  else maintainUnderLock(dir, runtime, manifest, journal.parent.latestBlockHeight());
+  AtomicFile::removeDurable(path);
 }
 
 } // namespace nodo::node::finalization

@@ -1,9 +1,12 @@
 #include "node/SnapshotCapacity.hpp"
 #include "node/BlockTransportCapacity.hpp"
 #include "node/history/CheckpointService.hpp"
+#include "node/history/DeferredCheckpoints.hpp"
+#include "../FinalizationWorker.hpp"
 
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "node/AuthenticatedReplayBase.hpp"
+#include "node/FinalizationMetrics.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/NodeRuntime.hpp"
@@ -16,19 +19,62 @@
 #include "storage/HistoryWriteLock.hpp"
 #include "storage/PersistentChainStore.hpp"
 #include "utils/Logger.hpp"
+#include "ArchiveDirectoryGuard.hpp"
 
+#include <algorithm>
+#include <filesystem>
 #include <limits>
+#include <mutex>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
 namespace nodo::node {
+
+// A block QC signs the block, not its archive index. Only the readback
+// below can vouch for a frontier, and only for this open store. Filesystem
+// events invalidate the shortcut on replacement, never establish trust.
+class VerifiedArchivePrefix final {
+public:
+  VerifiedArchivePrefix(const HistoryStore &store, const FinalizedStateCheckpoint &verified,
+                        ArchiveFrontier archive,
+                        std::shared_ptr<const detail::ArchiveDirectoryGuard> watch)
+      : checkpoint(verified), frontier(std::move(archive)),
+        root(std::filesystem::canonical(store.directory().rootPath())),
+        generation(std::move(watch)),
+        snapshotStamp(std::filesystem::last_write_time(store.snapshotPath(verified.height()))) {}
+
+  bool matches(const HistoryStore &store, const FinalizedStateCheckpoint &previous) const {
+    const auto path = store.snapshotPath(checkpoint.height());
+    return root == std::filesystem::canonical(store.directory().rootPath()) &&
+           previous.encode() == checkpoint.encode() &&
+           frontier.count() == previous.fields().archiveSealedSegmentCount &&
+           frontier.root() == previous.fields().archiveIndexRoot &&
+           std::filesystem::is_regular_file(std::filesystem::symlink_status(path)) &&
+           std::filesystem::last_write_time(path) == snapshotStamp;
+  }
+
+  bool unchanged(const HistoryStore &store) const {
+    const auto path = store.directory().archiveCommitmentsDirectoryPath();
+    return generation && generation->unchanged() &&
+           std::filesystem::is_directory(std::filesystem::symlink_status(path));
+  }
+
+  const FinalizedStateCheckpoint checkpoint;
+  const ArchiveFrontier frontier;
+private:
+  const std::filesystem::path root;
+  const std::shared_ptr<const detail::ArchiveDirectoryGuard> generation;
+  const std::filesystem::file_time_type snapshotStamp;
+};
 
 namespace {
 
 CheckpointVerificationResult verifyCheckpointFiles(
     const HistoryStore &store, const config::GenesisConfig &genesisConfig,
     std::uint64_t height, const CheckpointArtifacts *localBuild,
-    std::optional<FinalizedStateCheckpoint> *publishedCheckpoint = nullptr);
+    CheckpointCreationResult *result = nullptr, bool extendPrefix = false,
+    std::shared_ptr<const detail::ArchiveDirectoryGuard> generation = {});
 
 std::int64_t checkedMinimumFee(const config::GenesisConfig &genesisConfig) {
   const std::uint64_t raw =
@@ -79,9 +125,10 @@ void verifyReplayedCheckpoint(const HistoryStore &history,
 
 CheckpointArtifacts::CheckpointArtifacts(
     FinalizedStateCheckpoint verified, std::vector<unsigned char> bytes,
-    std::vector<archive::ArchiveSegmentCommitment> segments)
+    std::vector<archive::ArchiveSegmentCommitment> segments,
+    std::shared_ptr<const VerifiedArchivePrefix> predecessor)
     : checkpoint(std::move(verified)), snapshotBytes(std::move(bytes)),
-      newSegments(std::move(segments)) {}
+      newSegments(std::move(segments)), prefix(std::move(predecessor)) {}
 
 std::string checkpointCreationStatusToString(CheckpointCreationStatus status) {
   switch (status) {
@@ -137,7 +184,9 @@ CheckpointArtifacts CheckpointService::build(
     std::int64_t blockTimestamp, const ProtocolReplayState &replayState,
     const consensus::QuorumCertificate &quorumCertificate, const EpochCheckpoint &epoch,
     const HistoryStore &store, const archive::ArchivedBlockSource &blockSource,
-    const AuthenticatedReplayBase *base, ArchiveFrontier *cursor) {
+    const AuthenticatedReplayBase *base, ArchiveFrontier *cursor,
+    std::shared_ptr<const VerifiedArchivePrefix> prefix) {
+  FinalizationStageTimer timer(FinalizationStage::SnapshotExport);
   if (!parameters.isValid() || !parameters.isCheckpointHeight(height)) {
     throw std::invalid_argument("Height is not a scheduled checkpoint height.");
   }
@@ -156,28 +205,66 @@ CheckpointArtifacts CheckpointService::build(
   const auto budget = ScopedCheckpointExportLimit::budget(parameters.maxSnapshotBytes());
   (void)requiresSnapshotFragments(executionTrees(execution), budget);
 
+  const auto previousHeight = height - parameters.checkpointIntervalBlocks();
+  std::optional<FinalizedStateCheckpoint> previous;
+  if (previousHeight) {
+    previous = store.loadCheckpoint(previousHeight);
+    if (base && previousHeight == base->checkpoint().height()) {
+      if (previous && previous->checkpointId() != base->checkpoint().checkpointId())
+        throw std::runtime_error("Stored checkpoint conflicts with the authenticated base.");
+      previous = base->checkpoint();
+    }
+    if (!previous)
+      throw std::runtime_error("Previous checkpoint at height " + std::to_string(previousHeight) +
+                               " is missing; run `nodo checkpoint backfill`.");
+  }
+  if (prefix && (!previous || !prefix->matches(store, *previous)))
+    throw std::runtime_error("The verified archive predecessor changed before extension.");
+
   std::vector<archive::ArchiveSegmentCommitment> newSegments;
   const auto sealed = parameters.sealedSegmentCount(height);
-  auto frontier = cursor ? *cursor : base ? base->archive() : ArchiveFrontier{};
-  if (frontier.count() > sealed)
-    throw std::logic_error("Archive cursor is ahead of the checkpoint.");
+  auto frontier = base ? base->archive() : ArchiveFrontier{};
+  if (cursor) frontier = *cursor;
+  if (prefix) {
+    if (prefix->unchanged(store)) {
+      frontier = prefix->frontier;
+    } else {
+      requireAccepted(verifyStored(store.directory(), genesisConfig, previousHeight),
+                      "archive cursor reconstruction");
+      prefix.reset();
+      frontier = base ? base->archive() : ArchiveFrontier{};
+    }
+  }
+  const auto priorCount = parameters.sealedSegmentCount(previousHeight);
+  if (frontier.count() > sealed || (base && frontier.count() < base->archive().count()))
+    throw std::logic_error("Archive cursor is outside the retained chain.");
+  if (frontier.count() > priorCount) {
+    // An exact-height cursor can request a re-export. Reconstruct the
+    // archive independently instead of letting the cursor attest to itself.
+    const auto existing = store.loadCheckpoint(height);
+    if (!existing || frontier.count() != sealed || existing->fields().blockHash != blockHash ||
+        frontier.root() != existing->fields().archiveIndexRoot)
+      throw std::logic_error("Archive cursor does not identify the requested checkpoint.");
+    frontier = base ? base->archive() : ArchiveFrontier{};
+  }
   for (auto index = frontier.count(); index < sealed; ++index) {
-    std::optional<archive::ArchiveSegmentCommitment> stored =
-        store.loadSegmentCommitment(index);
-    if (!stored) {
-      const archive::ArchiveSegmentIndex built =
-          archive::ArchiveSegmentBuilder::build(parameters, network.chainId(),
-                                                index, blockSource);
-      newSegments.push_back(built.commitment());
-      stored = built.commitment();
-    }
-    if (!stored->matchesParameters(parameters) ||
-        stored->chainId() != network.chainId()) {
-      throw std::logic_error("Stored archive segment commitment " +
-                             std::to_string(index) +
-                             " does not match the network parameters.");
-    }
-    frontier.append(*stored);
+    if (index == priorCount && previous &&
+        (previous->fields().archiveSealedSegmentCount != priorCount ||
+         previous->fields().archiveIndexRoot != frontier.root()))
+      throw std::logic_error("Archive cursor does not extend the previous checkpoint.");
+    // An interrupted write can leave a validly encoded, but unrelated,
+    // commitment at a new position. Always reproduce it from the bodies.
+    const auto built = archive::ArchiveSegmentBuilder::build(
+        parameters, network.chainId(), index, blockSource);
+    const auto &segment = built.commitment();
+    const auto stored = store.loadSegmentCommitment(index);
+    if (stored && stored->encode() != segment.encode())
+      throw std::logic_error("Stored archive segment differs from finalized history at index " +
+                             std::to_string(index));
+    if (index + 1 == sealed && segment.lastBlockHash() != blockHash)
+      throw std::logic_error("Archive does not end at the certified checkpoint block.");
+    if (!stored) newSegments.push_back(segment);
+    frontier.append(segment);
   }
 
   const FullProtocolStateSnapshot snapshot =
@@ -214,27 +301,13 @@ CheckpointArtifacts CheckpointService::build(
       snapshotBytes, parameters.snapshotChunkBytes());
   fields.archiveSealedSegmentCount = sealed;
   fields.archiveIndexRoot = frontier.root();
-  if (height > parameters.checkpointIntervalBlocks()) {
-    const std::uint64_t previousHeight =
-        height - parameters.checkpointIntervalBlocks();
-    auto previous =
-        store.loadCheckpoint(previousHeight);
-    if (base && previousHeight == base->checkpoint().height()) {
-      if (previous && previous->checkpointId() != base->checkpoint().checkpointId()) {
-        throw std::runtime_error("Stored checkpoint conflicts with the authenticated base.");
-      }
-      previous = base->checkpoint();
-    }
-    if (!previous) {
-      throw std::runtime_error("Previous checkpoint at height " +
-                               std::to_string(previousHeight) +
-                               " is missing; run `nodo checkpoint backfill`.");
-    }
+  if (previous) {
     fields.previousCheckpointHeight = previousHeight;
     fields.previousCheckpointId = previous->checkpointId();
   }
 
   FinalizedStateCheckpoint checkpoint(std::move(fields), quorumCertificate);
+  timer.switchTo(FinalizationStage::Verification);
   requireAccepted(FinalizedStateCheckpointVerifier::verifyIdentity(
                       checkpoint, genesisConfig, parameters),
                   "identity verification");
@@ -251,7 +324,7 @@ CheckpointArtifacts CheckpointService::build(
                   "certificate verification");
   if (cursor) *cursor = frontier;
   return CheckpointArtifacts(std::move(checkpoint), std::move(snapshotBytes),
-                             std::move(newSegments));
+                             std::move(newSegments), std::move(prefix));
 }
 
 CheckpointCreationResult
@@ -264,9 +337,23 @@ CheckpointService::persist(const HistoryStore &store,
       artifacts.checkpoint, genesisConfig, parameters);
   if (!identity.isAccepted())
     return creation(CheckpointCreationStatus::FAILED, identity.reason());
+  bool extendPrefix = false;
+  if (artifacts.prefix) {
+    try {
+      const auto prior = store.loadCheckpoint(artifacts.checkpoint.fields().previousCheckpointHeight);
+      if (!prior || !artifacts.prefix->matches(store, *prior))
+        return creation(CheckpointCreationStatus::FAILED, "Archive predecessor changed before publication.");
+      // A retry after a partial write may have changed the segment directory.
+      // In that case force an independent readback from the trusted base.
+      extendPrefix = artifacts.prefix->unchanged(store);
+    } catch (const std::exception &error) {
+      return creation(CheckpointCreationStatus::FAILED, error.what());
+    }
+  }
   for (const archive::ArchiveSegmentCommitment &commitment :
        artifacts.newSegments) {
     const HistoryWriteResult write = store.saveSegmentCommitment(commitment);
+    if (write.status == HistoryWriteStatus::ALREADY_PRESENT) extendPrefix = false;
     if (!write.stored()) {
       return creation(write.status == HistoryWriteStatus::CONFLICT
                           ? CheckpointCreationStatus::CONFLICT
@@ -276,9 +363,15 @@ CheckpointService::persist(const HistoryStore &store,
                           write.reason);
     }
   }
+  // Start observing the new generation after our own segment renames, while
+  // the history writer lock still excludes another authorized publication.
+  auto generation = std::make_shared<const detail::ArchiveDirectoryGuard>(
+      store.directory().archiveCommitmentsDirectoryPath());
   const std::uint64_t height = artifacts.checkpoint.height();
-  const HistoryWriteResult snapshot =
-      store.saveSnapshot(height, artifacts.snapshotBytes);
+  const auto snapshot = [&] {
+    FinalizationStageTimer timer(FinalizationStage::SnapshotExport);
+    return store.saveSnapshot(height, artifacts.snapshotBytes, parameters.maxSnapshotBytes());
+  }();
   if (!snapshot.stored()) {
     return creation(snapshot.status == HistoryWriteStatus::CONFLICT
                         ? CheckpointCreationStatus::CONFLICT
@@ -304,13 +397,45 @@ CheckpointService::persist(const HistoryStore &store,
   }
   result.reason = checkpoint.reason;
   if (checkpoint.stored()) {
+    // An out-of-band replacement between the append and the publication
+    // barrier requires a complete reconstruction, even on a warm store.
+    if (!generation->unchanged()) extendPrefix = false;
     const auto verified = verifyCheckpointFiles(
-        store, genesisConfig, height, &artifacts, &result.checkpoint);
+        store, genesisConfig, height, &artifacts, &result, extendPrefix, std::move(generation));
     if (!verified.isAccepted())
       return creation(CheckpointCreationStatus::FAILED,
                       "stored checkpoint failed local verification: " + verified.reason());
   }
   return result;
+}
+
+std::shared_ptr<const VerifiedArchivePrefix>
+CheckpointService::archivePredecessor(const HistoryStore &store, const NodeRuntime &runtime,
+                                      std::uint64_t previousHeight) {
+  const auto chainStore = runtime.persistentChainStore();
+  const auto &directory = store.directory();
+  if (chainStore && !std::filesystem::equivalent(chainStore->directory(),
+                                                 directory.chainStoreDirectoryPath()))
+    throw std::logic_error("The checkpoint directory differs from the finalized chain store.");
+  if (previousHeight == runtime.blockchain().baseHeight()) return {};
+  const auto prior = store.loadCheckpoint(previousHeight);
+  if (!prior || runtime.blockchain().hashAtHeight(previousHeight) != prior->fields().blockHash)
+    throw std::runtime_error("Archive predecessor differs from finalized history.");
+  std::shared_ptr<const VerifiedArchivePrefix> prefix;
+  if (chainStore) {
+    std::lock_guard lock(chainStore->m_mutex);
+    prefix = chainStore->m_verifiedArchive;
+  }
+  if (prefix && prefix->checkpoint.height() == previousHeight) {
+    if (!prefix->matches(store, *prior))
+      throw std::runtime_error("The verified archive predecessor has been replaced.");
+    if (prefix->unchanged(store)) return prefix;
+  }
+  // Restart, recovery or another writer. Check all persisted commitments
+  // independently, then reconstruct their contents from the local bodies.
+  requireAccepted(verifyStored(directory, runtime.config().genesisConfig(), previousHeight),
+                  "archive predecessor recovery");
+  return {};
 }
 
 void CheckpointService::persistIntermediateCheckpoints(
@@ -380,14 +505,20 @@ void CheckpointService::persistIntermediateCheckpoints(
     if (height <= previousHeight || !params.isCheckpointHeight(height)) continue;
     const auto preceding = height - params.checkpointIntervalBlocks();
     if (preceding && (!base || preceding != base->checkpoint().height()) &&
-        !history.loadCheckpoint(preceding)) {
-      utils::log(utils::LogLevel::WARN, "CheckpointService")
-          << "No predecessor for intermediate checkpoint " << height << std::endl;
-      return;
-    }
-    const auto artifacts = build(genesis, params, height, block->hash(), block->previousHash(),
-                                 block->timestamp(), replay, record->quorumCertificate(),
-                                 epoch, history, source, base.get(), &frontier);
+        !history.loadCheckpoint(preceding))
+      throw CheckpointDelay(preceding, "Missing predecessor for intermediate checkpoint.");
+    // A recovering journal has no staged participation or trusted live
+    // prefix. Reconstruct it independently, also for retired snapshots.
+    const auto prefix = useStaged ? archivePredecessor(history, runtime, preceding) : nullptr;
+    const auto artifacts = [&] {
+      try {
+        return build(genesis, params, height, block->hash(), block->previousHash(),
+                     block->timestamp(), replay, record->quorumCertificate(),
+                     epoch, history, source, base.get(), &frontier, prefix);
+      } catch (const SnapshotCapacityExceeded &error) {
+        throw CheckpointDelay(height, error.what());
+      }
+    }();
     // A crash can leave both journals. Recovery finishes the snapshot
     // removals first. Recheck the checkpoint against replay without
     // recreating a snapshot already retired by this very batch.
@@ -401,6 +532,10 @@ void CheckpointService::persistIntermediateCheckpoints(
     if (saved.status != CheckpointCreationStatus::CREATED &&
         saved.status != CheckpointCreationStatus::ALREADY_PRESENT)
       throw std::runtime_error("Intermediate checkpoint failed: " + saved.reason);
+    if (useStaged && saved.verifiedArchive) {
+      std::lock_guard lock(store->m_mutex);
+      store->m_verifiedArchive = saved.verifiedArchive;
+    }
   }
 }
 
@@ -452,22 +587,19 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
         ProtocolStateTransition::replayStateFromRuntime(
             runtime, checkedMinimumFee(genesisConfig));
     const auto epoch = runtime.epochAt(tip.index());
-    auto frontier = base ? base->archive() : ArchiveFrontier{};
+    const auto chainStore = runtime.persistentChainStore();
     const auto previous = tip.index() - parameters.checkpointIntervalBlocks();
-    if (previous && (!base || previous > base->checkpoint().height())) {
-      const auto prior = store.loadCheckpoint(previous);
-      const auto retained = store.loadSnapshot(previous, parameters.maxSnapshotBytes());
-      if (prior && retained && prior->fields().archiveIndexRoot == retained->archive().root() &&
-          prior->fields().archiveSealedSegmentCount == retained->archive().count() &&
-          prior->fields().snapshotDigest == retained->digest(parameters.snapshotChunkBytes()))
-        frontier = retained->archive();
-    }
+    auto prefix = archivePredecessor(store, runtime, previous);
     const CheckpointArtifacts artifacts =
         build(genesisConfig, parameters, tip.index(), tip.hash(),
               tip.previousHash(), tip.timestamp(), replay,
               record->quorumCertificate(), epoch, store, runtimeBlockSource(runtime),
-              base.get(), &frontier);
+              base.get(), nullptr, std::move(prefix));
     CheckpointCreationResult result = persist(store, genesisConfig, artifacts);
+    if (chainStore && result.verifiedArchive) {
+      std::lock_guard lock(chainStore->m_mutex);
+      chainStore->m_verifiedArchive = result.verifiedArchive;
+    }
     if (result.status == CheckpointCreationStatus::CONFLICT) {
       utils::log(utils::LogLevel::ERR, "CheckpointService")
           << "conflicting checkpoint at height " << tip.index() << ": "
@@ -502,6 +634,10 @@ CheckpointBackfillResult CheckpointService::replayCheckpoints(
   CheckpointBackfillResult result;
   try {
     const storage::HistoryWriteLock lock(directory.rootPath());
+    if (finalization::Worker::pending(directory)) {
+      result.reason = "Finish queued maintenance before checkpoint replay.";
+      return result;
+    }
     for (const auto &path : {directory.pruningJournalPath(),
                              FinalizedBlockStore::commitJournalPath(directory)}) {
       if (std::filesystem::exists(std::filesystem::symlink_status(path))) {
@@ -628,6 +764,8 @@ CheckpointBackfillResult CheckpointService::replayCheckpoints(
       result.reason = "replayed checkpoint history does not match the manifest tip";
       return result;
     }
+    if (action == ReplayAction::BACKFILL)
+      DeferredCheckpoints::afterVerifiedBackfill(directory, target);
     result.success = true;
     return result;
   } catch (const std::exception &error) {
@@ -649,7 +787,9 @@ namespace {
 CheckpointVerificationResult verifyCheckpointFiles(
     const HistoryStore &store, const config::GenesisConfig &genesisConfig,
     std::uint64_t height, const CheckpointArtifacts *localBuild,
-    std::optional<FinalizedStateCheckpoint> *publishedCheckpoint) {
+    CheckpointCreationResult *result, bool extendPrefix,
+    std::shared_ptr<const detail::ArchiveDirectoryGuard> generation) {
+  FinalizationStageTimer timer(FinalizationStage::Verification);
   using Status = CheckpointVerificationStatus;
   try {
     const config::HistoryParameters parameters =
@@ -672,14 +812,30 @@ CheckpointVerificationResult verifyCheckpointFiles(
           Status::CONFLICT, "stored checkpoint differs from the verified local body");
 
     FullProtocolStateSnapshot snapshot;
-    {
+    if (localBuild) {
+      // Compare every stored page before decoding the immutable local
+      // bytes. Publication needs only one complete portable image.
+      const auto &verified = localBuild->snapshotBytes;
+      auto remaining = std::span<const unsigned char>(verified);
+      bool equal = true;
+      const bool found = store.streamSnapshot(height, parameters.maxSnapshotBytes(),
+          [&](std::span<const unsigned char> part) {
+            if (!equal || part.size() > remaining.size() ||
+                !std::equal(part.begin(), part.end(), remaining.begin())) {
+              equal = false;
+              return;
+            }
+            remaining = remaining.subspan(part.size());
+          });
+      if (!found || !equal || !remaining.empty())
+        return CheckpointVerificationResult::rejected(
+            Status::SNAPSHOT_DIGEST_MISMATCH, "stored snapshot differs from the verified local bytes");
+      snapshot = FullProtocolStateSnapshot::decode(verified, parameters.maxSnapshotBytes());
+    } else {
       const auto bytes = store.loadSnapshotBytes(height, parameters.maxSnapshotBytes());
       if (!bytes)
         return CheckpointVerificationResult::rejected(
             Status::SNAPSHOT_DIGEST_MISMATCH, "the checkpoint snapshot is missing");
-      if (localBuild && *bytes != localBuild->snapshotBytes)
-        return CheckpointVerificationResult::rejected(
-            Status::SNAPSHOT_DIGEST_MISMATCH, "stored snapshot differs from the verified local bytes");
       snapshot = FullProtocolStateSnapshot::decode(*bytes, parameters.maxSnapshotBytes());
     }
     if (snapshot.height() != height)
@@ -705,8 +861,10 @@ CheckpointVerificationResult verifyCheckpointFiles(
       return certificate;
     }
     const FinalizedStateCheckpointFields &fields = checkpoint->fields();
+    ArchiveFrontier frontier;
+    std::optional<FinalizedStateCheckpoint> previous;
     if (fields.previousCheckpointHeight != 0) {
-      auto previous = store.loadCheckpoint(fields.previousCheckpointHeight);
+      previous = store.loadCheckpoint(fields.previousCheckpointHeight);
       const auto manifest = NodeDataDirectory::loadManifest(directory);
       if (manifest.loaded() &&
           fields.previousCheckpointHeight == manifest.manifest().checkpointHeight()) {
@@ -742,24 +900,40 @@ CheckpointVerificationResult verifyCheckpointFiles(
       if (!previousCertificate.isAccepted()) {
         return previousCertificate;
       }
+      if (extendPrefix) {
+        if (!localBuild || !localBuild->prefix || !localBuild->prefix->matches(store, *previous))
+          return CheckpointVerificationResult::rejected(
+              Status::LINK_MISMATCH, "verified archive predecessor changed during publication");
+        frontier = localBuild->prefix->frontier;
+      }
     }
-    ArchiveFrontier frontier;
-    const auto published = NodeDataDirectory::loadManifest(directory);
-    if (published.loaded() && published.manifest().checkpointHeight() &&
-        published.manifest().checkpointHeight() <= height) {
-      frontier = AuthenticatedReplayBase::load(directory, genesisConfig, published.manifest())->archive();
+    if (!extendPrefix) {
+      const auto published = NodeDataDirectory::loadManifest(directory);
+      if (published.loaded() && published.manifest().checkpointHeight() &&
+          published.manifest().checkpointHeight() <= height) {
+        frontier = AuthenticatedReplayBase::load(directory, genesisConfig, published.manifest())->archive();
+      }
     }
     while (frontier.count() < fields.archiveSealedSegmentCount) {
+      if (previous && frontier.count() == previous->fields().archiveSealedSegmentCount &&
+          frontier.root() != previous->fields().archiveIndexRoot)
+        return CheckpointVerificationResult::rejected(
+            Status::LINK_MISMATCH, "archive does not extend the previous checkpoint");
       const auto segment = store.loadSegmentCommitment(frontier.count());
-      if (!segment || segment->chainId() != fields.chainId || !segment->matchesParameters(parameters))
+      if (!segment || segment->chainId() != fields.chainId || !segment->matchesParameters(parameters) ||
+          (segment->lastHeight() == height && segment->lastBlockHash() != fields.blockHash))
         return CheckpointVerificationResult::rejected(
             Status::MALFORMED, "local archive segment is missing or inconsistent");
       frontier.append(*segment);
     }
-    if (frontier.root() != fields.archiveIndexRoot)
+    if (frontier.root() != fields.archiveIndexRoot || frontier.encode() != snapshot.archive().encode())
       return CheckpointVerificationResult::rejected(
           Status::MALFORMED, "local archive index does not match the checkpoint");
-    if (publishedCheckpoint) *publishedCheckpoint = std::move(checkpoint);
+    if (result) {
+      result->verifiedArchive = std::make_shared<const VerifiedArchivePrefix>(
+          store, *checkpoint, std::move(frontier), std::move(generation));
+      result->checkpoint = std::move(checkpoint);
+    }
     return CheckpointVerificationResult::accepted();
   } catch (const std::exception &error) {
     return CheckpointVerificationResult::rejected(Status::MALFORMED,

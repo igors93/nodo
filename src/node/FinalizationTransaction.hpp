@@ -23,6 +23,8 @@ FinalizedBlockStoreResult publish(
     const std::vector<std::string> &artifacts, const AlarmResolution *resolution = nullptr);
 
 bool isAppendJournal(const std::string &bytes);
+void maintainUnderLock(const NodeDataDirectoryConfig &, const NodeRuntime &,
+                       const NodeRuntimeManifest &, std::uint64_t previousHeight);
 void recover(const NodeDataDirectoryConfig &directory, const std::string &bytes);
 void finishRecovery(const NodeDataDirectoryConfig &directory,
                     const NodeRuntime &runtime, const NodeRuntimeManifest &manifest);
