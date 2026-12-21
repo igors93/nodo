@@ -58,11 +58,11 @@ transaction need not receive an on-chain receipt if it never executes.
 An [off-chain request](../spec/adr-0021-everyday-payments.md) adds no
 field to a native transfer. The order ID, customer and commercial details
 remain with the parties. Verify the canonical transaction and its matching
-receipt or execution at one authenticated finalized height, including
-the actual credit to the requested destination. Check the historical
+receipt at one authenticated finalized height. Prove the actual credit
+by authenticated effect evidence or verified execution. Check the historical
 ordering and proof rules. A balance change, submission response or
 transaction inclusion alone cannot establish the expected payment.
-The [client requirements](../spec/adr-0021-everyday-payments.md#when-a-merchant-may-mark-an-order-paid)
+The [client requirements](../spec/everyday-payments.md#proving-a-credit)
 depend on roadmap 5.12 and 8.10–8.11.
 
 ## State-root rule

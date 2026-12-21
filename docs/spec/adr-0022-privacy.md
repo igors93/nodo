@@ -5,6 +5,10 @@ and release evidence. These controls require implementation and testing.
 They leave existing transactions, roots, signatures, proof obligations,
 historical readers and retention rules intact.
 
+The [1.20 reference policy](payment-privacy.md) specifies permitted
+fields, service consent, retention limits and recovery decisions.
+Use the [decision cases](payment-decisions.md) before client trials.
+
 ## Decision
 
 Let people hold, earn, send and receive NODO without publishing a real-world

@@ -46,9 +46,12 @@ customer information and delivery instructions outside the blockchain.
 | Needs review | Investigate an unexpected asset, amount, second transfer or late arrival. The chain cannot reverse a payment when the request expires. |
 | Refunded | A separate approved transfer to the verified refund destination has finalized. The original payment remains in history. |
 
-The [payment decision](../spec/adr-0021-everyday-payments.md) defines
+The [checkout specification](../spec/everyday-payments.md) defines
 what each client must verify. If connectivity fails, a shop can still
-present a prepared request. It cannot promise offline settlement.
+present a prepared request. Wait for the authoritative order record
+before handing over goods. A missing lookup cannot establish that a
+payment failed. The [worked examples](../spec/payment-decisions.md)
+cover late proof, duplicate delivery attempts and partial refunds.
 
 ## What stays private
 
@@ -61,8 +64,8 @@ evidence can look up related public activity.
 lot history and timing can connect transactions. A fresh address reduces
 reuse, and spending the funds later may reveal a connection. A remote
 service may also see which account a device is checking. See the
-[privacy decision](../spec/adr-0022-privacy.md) before choosing a provider
-or sharing a receipt.
+[privacy and recovery rules](../spec/payment-privacy.md) before choosing
+a provider or sharing a receipt.
 
 ## What makes the currency useful
 

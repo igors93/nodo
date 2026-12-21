@@ -5,6 +5,9 @@ tools. Implementation and independent review are open. Use test assets
 until [Phase 10](../roadmap.md#phase-10--commercial-mainnet-readiness).
 [Everyday use](../overview/everyday-payments.md) describes the user
 experience. [ADR 0022](adr-0022-privacy.md) governs data handling.
+The [1.20 reference specification](everyday-payments.md) defines client
+decisions for the isolated successor. The [worked cases](payment-decisions.md)
+precede the interoperable formats in 2.16 and proof verification in 5.12.
 
 ## Native settlement
 
@@ -190,8 +193,8 @@ payments.
 
 ## Qualification
 
-[Roadmap](../roadmap.md) items 1.20, 2.16, 5.12, 6.15 and 8.10–8.12
-cover the design, evidence, costs and clients. Require interoperable
+[Roadmap](../roadmap.md) items 2.16, 5.12, 6.15 and 8.10–8.12
+cover the remaining formats, evidence, costs and clients. Require interoperable
 wallets, an independent verifier and [payment and privacy trials](../development/testing-strategy.md#payment-and-privacy-trials)
 under the actual V2 rules before commercial qualification. Publish the
 reviewed request profile and test vectors before claiming interoperable

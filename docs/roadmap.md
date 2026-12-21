@@ -38,8 +38,10 @@ or release date constitutes a live payment or commercial authorization.
 **Everyday use and privacy.** [ADR 0021](spec/adr-0021-everyday-payments.md)
 selects native transfers, signed off-chain requests, verifiable receipts
 and a separate V2 application path for trading. [ADR 0022](spec/adr-0022-privacy.md)
-separates public settlement from private order and device data. Items
-1.20, 2.16, 5.12, 6.15, 8.10–8.12 and 9C.5 are open. Keep the existing
+separates public settlement from private order and device data. Item 1.20
+specifies [checkout](spec/everyday-payments.md) and
+[data handling](spec/payment-privacy.md). Items 2.16, 5.12, 6.15,
+8.10–8.12 and 9C.5 are open. Keep the existing
 V1 bytes, full fee burn, restricted principal and work eligibility rules.
 Test the [checkout flow](overview/everyday-payments.md) with valueless
 assets before any commercial use.
@@ -617,7 +619,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   in CI. The isolated profile keeps V1 issuance and replay separate.
   Codec, persistence, settlement, governance and launch gates remain open.
 
-- [ ] **1.20 · High · Specify everyday use and privacy boundaries.**
+- [x] **1.20 · High · Specify everyday use and privacy boundaries.**
   Define the off-chain request, receipt, refund and order lifecycle under
   [ADR 0021](spec/adr-0021-everyday-payments.md). Separate addresses,
   chain identity and transaction rules by profile. Specify when a client
@@ -626,6 +628,18 @@ phase gate. Each unresolved contradiction below blocks that gate.
   under [ADR 0022](spec/adr-0022-privacy.md). Include remote queries,
   merchant devices and customer, operator and worker data. Preserve
   canonical evidence. No V1 extension. Depends on 1.17–1.19.
+
+  *Completed for Phase 1 design only.* The [reference rules](spec/everyday-payments.md)
+  separate profiles and native credits from requests, order matching,
+  delivery and refunds. Missing history leaves payment unresolved.
+  The [privacy policy](spec/payment-privacy.md) defines role access,
+  remote disclosure, retention and recovery without altering evidence.
+  The [worked decisions](spec/payment-decisions.md) and
+  [104 synthetic cases](spec/payment-decisions.json) have an
+  [independent checker](../scripts/verify_payment_decisions.py) in CI.
+  Actual codecs, proof verification, client trials and privacy controls
+  require 2.16, 5.12, 6.15, 8.10–8.12 and 9C–9D. The external Phase 1
+  review remains a separate exit requirement.
 
 **Exit gate:**
 - Specification v1 is published under `docs/spec/` with test vectors.
@@ -914,6 +928,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   negative vectors. Depends on 1.19 and 2.14.
 
 - [ ] **2.16 · High · Publish interoperable request and receipt vectors.**
+  Encode the [1.20 request and receipt decisions](spec/everyday-payments.md).
   Freeze a bounded off-chain format and dedicated signing context. Match
   QR, link and file decoders across two implementations. Bind issuer,
   fresh ID, purpose, network, genesis, native recipient, exact raw amount,
@@ -1688,6 +1703,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   these messages on V1. Depends on 2.14, 3.21, 4.8, 5.1–5.3 and 5.5–5.10.
 
 - [ ] **5.12 · Critical · Verify a native payment from finalized evidence.**
+  Reproduce the [1.20 match decisions](spec/everyday-payments.md#match-decisions-in-priority-order)
+  with independently authenticated evidence.
   Extend the bounded light-client and local verification paths to bind
   the actual signed transfer and its successful receipt to the same finalized
   header and historical set. Prove the exact recipient effect, using verified
@@ -2144,7 +2161,8 @@ the tools to observe, upgrade and recover nodes.
   failure and manual reconciliation. Depends on 8.10.
 
 - [ ] **8.12 · High · Enforce privacy defaults end to end.**
-  Apply ADR 0022 to the wallet, SDK, register, worker, explorers, RPC,
+  Apply the [1.20 privacy rules](spec/payment-privacy.md) under
+  ADR 0022 to the wallet, SDK, register, worker, explorers, RPC,
   proxies, subscriptions, peer diagnostics, metrics, backups and support
   exports. Verify local parsing, explicit provider choice, no silent
   fallback or telemetry, encrypted local records and bounded retention.

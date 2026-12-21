@@ -36,10 +36,12 @@ to RPC.
 
 No current method certifies a merchant order. A successful submission,
 an inclusion response or a server's verification flag is insufficient.
-The [future verifier](../spec/adr-0021-everyday-payments.md#when-a-merchant-may-mark-an-order-paid)
+The [future verifier](../spec/everyday-payments.md#proving-a-credit)
 must bind the credit and receipt to authenticated finality. Treat local
 `NOT_FOUND`, `PRUNED`, `UNAVAILABLE`, errors and timeouts as inconclusive.
 Reconcile the original transaction and replacements before any new debit.
+Apply the [service consent rules](../spec/payment-privacy.md#remote-queries-and-consent)
+before sending a query. A read grant cannot authorize submission.
 
 ## Example
 

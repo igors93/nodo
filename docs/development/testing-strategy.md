@@ -134,6 +134,13 @@ and show that its underlying units can enter the ledger only once.
 
 ## Payment and privacy trials
 
+Run `python -B scripts/verify_payment_decisions.py -v` to check the
+[1.20 decision cases](../spec/payment-decisions.md) without a network.
+They exercise the [checkout rules](../spec/everyday-payments.md) and
+[data boundaries](../spec/payment-privacy.md) with synthetic facts.
+Keep proof verification, failure injection and genuine device tests
+as separate acceptance requirements.
+
 These are acceptance criteria for [ADR 0021](../spec/adr-0021-everyday-payments.md)
 and [ADR 0022](../spec/adr-0022-privacy.md). Run on isolated test assets
 first. Repeat on the V2 upgrade and fresh-genesis paths. Keep test orders
