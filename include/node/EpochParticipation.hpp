@@ -7,12 +7,19 @@
 #include "core/ValidatorRegistry.hpp"
 #include "economics/ValidationWorkRecord.hpp"
 #include "economics/ValidatorScoreRecord.hpp"
+#include "storage/EpochCursor.hpp"
+#include "utils/PersistentMap.hpp"
+#include "utils/PersistentVector.hpp"
 
+#include <cstddef>
 #include <cstdint>
-#include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace nodo::crypto { class ProtocolCryptoContext; }
 
 namespace nodo::node {
 
@@ -66,10 +73,24 @@ public:
   EpochCheckpoint() = default;
   std::uint64_t height() const { return m_height; }
   const crypto::Hash256 &blockHash() const;
+  // Compare the tip evidence of an already authenticated QC without
+  // rechecking the voting history or authenticating the signature again.
+  bool matchesTip(std::uint64_t height, const crypto::Hash256 &blockHash,
+                  const consensus::QuorumCertificate &qc) const;
   static EpochCheckpoint capture(
       const std::string &chainId, const core::Blockchain &blockchain,
       const core::ValidatorSetHistory &history,
-      const consensus::BlockFinalizationRegistry &finality, std::uint64_t height);
+      const consensus::BlockFinalizationRegistry &finality, std::uint64_t height,
+      const crypto::ProtocolCryptoContext *verify = nullptr);
+
+  // The persisted finality table owns the rows. Reopen its tip in constant
+  // work and verify the frozen prefix once when its contents are needed.
+  static EpochCheckpoint resume(
+      const std::string &chainId, const std::string &network,
+      const core::Blockchain &chain, const core::ValidatorSetHistory &history,
+      const consensus::BlockFinalizationRegistry &finality,
+      const std::optional<storage::EpochCursor> &cursor);
+  storage::EpochCursor cursor() const;
 
   // Only after validating the block, QC and any due reward bundle.
   void append(const std::string &chainId, const core::Block &block,
@@ -96,9 +117,26 @@ private:
     std::uint64_t round;
     std::vector<std::uint8_t> bitmap;
   };
+  // A staged runtime shares the immutable prefix and score tree. Only the
+  // last page's references are copied when another round is appended.
+  static constexpr std::size_t kRoundsPerPage = 64;
+  using RoundPage = std::vector<std::shared_ptr<const Round>>;
   std::uint64_t m_height = 0;
-  std::map<std::string, Score> m_scores;
-  std::vector<Round> m_rounds;
+  using Scores = utils::PersistentMap<std::string, Score>;
+  Scores m_scores;
+  struct Prefix;
+  std::shared_ptr<const Prefix> m_prefix;
+  const Scores &scores() const;
+  const Round &lastRound() const;
+  std::optional<storage::EpochCursor> m_cursor;
+  crypto::Hash256 scoreDigest() const;
+  static storage::EpochCursor extend(const crypto::Hash256 &parent,
+                                     std::uint64_t height, const Round &row);
+  utils::PersistentVector<std::shared_ptr<const RoundPage>> m_fullPages;
+  std::shared_ptr<const RoundPage> m_tail;
+  std::size_t roundCount() const;
+  void appendRound(Round row);
+  template <class Visit> void visitRounds(std::size_t begin, Visit visit) const;
   void applyScores(const core::Block &block);
   void collect(const core::Block &block, const core::ValidatorRegistry &validators,
                const consensus::QuorumCertificate &qc);

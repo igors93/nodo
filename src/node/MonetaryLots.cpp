@@ -11,8 +11,9 @@
 #include "serialization/ObjectCodec.hpp"
 #include "core/DomainTree.hpp"
 
+#include "utils/AtomicSharedPtr.hpp"
+
 #include <algorithm>
-#include <atomic>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -164,8 +165,8 @@ struct MonetaryLots::Data {
     Amount spent;
   };
   struct Checks {
-    std::atomic<std::shared_ptr<const CheckedStake>> stake;
-    std::atomic<std::shared_ptr<const CheckedGovernance>> governance;
+    utils::AtomicSharedPtr<const CheckedStake> stake;
+    utils::AtomicSharedPtr<const CheckedGovernance> governance;
   };
   std::shared_ptr<Checks> checked = std::make_shared<Checks>();
   void verifyStake(const StakingRegistry &stake) const;

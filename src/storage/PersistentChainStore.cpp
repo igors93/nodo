@@ -2896,9 +2896,12 @@ void PersistentChainStore::putTipStateLocked(const PersistedTipState &state,
   if (state.trees.empty()) {
     payload = state.encode();
   } else {
+    // Reject malformed metadata before changing the generation. No page
+    // reference has been published or invalidated at this point.
+    const auto header = tip_pages::metadata(state);
     if (afterReplay) m_pageToken.reset();
     try {
-      payload = tip_pages::append<BinaryFile>(state, pages, frontier,
+      payload = tip_pages::append<BinaryFile>(state, header, pages, frontier,
           [this](const BinaryFile &file) { return pageTokenLocked(file); });
       m_pageBytes = frontier;
       if (frontier) m_pageStamp = std::filesystem::last_write_time(pages);

@@ -149,6 +149,10 @@ ArtifactValidationResult FinalityArtifactValidator::applyFinalization(
                 prefix + "stored finalized record does not match reconstructed finalization."
             );
         }
+        if (finalization.finalized()) {
+            context.runtime().appendFinalizedParticipation(
+                artifact.block(), historicalValidatorSet, finalization.record());
+        }
     } catch (const std::exception& error) {
         return ArtifactValidationResult::rejected(
             prefix + error.what()

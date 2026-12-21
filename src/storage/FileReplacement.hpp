@@ -38,12 +38,47 @@ inline std::filesystem::path ioPath(const std::filesystem::path &path) {
   return LR"(\\?\)" + full;
 }
 
+// MinGW's timed pthread write lock can abort during reader contention.
+// Use native SRW operations and keep the writer's wait on a steady clock.
+class PublicationGate {
+  SRWLOCK admission = SRWLOCK_INIT;
+  SRWLOCK gate = SRWLOCK_INIT;
+
+public:
+  PublicationGate() = default;
+  PublicationGate(const PublicationGate &) = delete;
+  PublicationGate &operator=(const PublicationGate &) = delete;
+  bool try_lock_for(std::chrono::milliseconds wait) noexcept {
+    if (::TryAcquireSRWLockExclusive(&gate)) return true;
+    // Stop admitting new local readers while the existing ones drain.
+    // Polling the data lock alone can starve a writer under continuous RPC.
+    if (!::TryAcquireSRWLockExclusive(&admission)) return false;
+    const auto deadline = std::chrono::steady_clock::now() + wait;
+    bool locked = ::TryAcquireSRWLockExclusive(&gate) != FALSE;
+    while (!locked && std::chrono::steady_clock::now() < deadline) {
+      ::Sleep(1);
+      // The scheduler can wake us after the deadline. Make the final
+      // attempt before admitting another wave of local readers.
+      locked = ::TryAcquireSRWLockExclusive(&gate) != FALSE;
+    }
+    ::ReleaseSRWLockExclusive(&admission);
+    return locked;
+  }
+  void unlock() noexcept { ::ReleaseSRWLockExclusive(&gate); }
+  void lock_shared() noexcept {
+    ::AcquireSRWLockShared(&admission);
+    ::AcquireSRWLockShared(&gate);
+    ::ReleaseSRWLockShared(&admission);
+  }
+  void unlock_shared() noexcept { ::ReleaseSRWLockShared(&gate); }
+};
+
 // MoveFileExW can reject an open destination even with FILE_SHARE_DELETE.
 // Give a pending rename a chance between local reads. This bounded table
 // is only a scheduling aid. Other processes and aliases still rely on the
 // native rename and sharing checks, as do readers that outlast the wait.
-inline std::shared_timed_mutex &publicationGate(const std::filesystem::path &path) {
-  static std::array<std::shared_timed_mutex, 64> gates;
+inline PublicationGate &publicationGate(const std::filesystem::path &path) {
+  static std::array<PublicationGate, 64> gates;
   return gates[std::filesystem::hash_value(path.filename()) % gates.size()];
 }
 

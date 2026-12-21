@@ -1235,6 +1235,7 @@ void StakingRegistry::updateTree(core::DomainTree &tree, const StakingRegistry *
   const StakingRegistry empty;
   const auto &before = previous ? *previous : empty;
   Accounts::difference(before.m_accounts, m_accounts, [&](const auto *old, const auto *now) {
+    if (!now && !old) throw std::logic_error("Missing stake account change.");
     if (!now) return tree.erase("A" + old->first);
     serialization::CanonicalWriter value;
     writeStakeAccount(value, now->first, now->second);
@@ -1249,6 +1250,8 @@ void StakingRegistry::updateTree(core::DomainTree &tree, const StakingRegistry *
       [&](const auto *old, const auto *now) {
         Positions::difference(old ? old->second : absent, now ? now->second : absent,
             [&](const auto *prior, const auto *current) {
+              if ((!current && !prior) || (current && !now))
+                throw std::logic_error("Invalid stake position change.");
               if (!current) return tree.erase("P" + prior->second.positionId.toBytes());
               const auto view = viewFor(now->first, current->first, current->second);
               tree.set("P" + view.positionId.toBytes(), view.encode());
@@ -1256,12 +1259,14 @@ void StakingRegistry::updateTree(core::DomainTree &tree, const StakingRegistry *
       });
   decltype(m_lifecycleRecords)::difference(
       before.m_lifecycleRecords, m_lifecycleRecords, [&](const auto *old, const auto *now) {
+        if (!now && !old) throw std::logic_error("Missing stake event change.");
         if (!now) return tree.erase(eventKey(old->first));
         tree.set(eventKey(now->first), now->second.encode());
       });
   const StakeLots noLots;
   StakeLots::difference(previous ? previous->stakeLots() : noLots, stakeLots(),
       [&](const auto *old, const auto *now) {
+        if (!now && !old) throw std::logic_error("Missing stake lot change.");
         if (!now) return tree.erase("L" + old->first.toBytes());
         serialization::CanonicalWriter value;
         writeStakeLot(value, now->first, now->second);

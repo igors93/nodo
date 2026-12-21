@@ -159,6 +159,8 @@ void incremental() {
     tree.set("!before", "first");
     ++tip.height;
     seal(tip);
+    tip.epochCursor = storage::EpochCursor{crypto::sha256("scores"), crypto::sha256("round1")};
+    require(Tip::decode(tip.encode()).sameCommitments(tip), "Portable cursor changed.");
     put(writer, tip);
     require(writer.loadTipState(0)->encode() == portable, "Old tip changed after append.");
   }
@@ -166,6 +168,11 @@ void incremental() {
     Store reopened(scratch.path);
     auto state = reopened.loadLatestTipState().value();
     require(state.height == 1 && state.protocolDomains == tip.protocolDomains, "Wrong tip on restart.");
+    require(state.epochCursor && state.epochCursor == tip.epochCursor, "Lost epoch cursor.");
+    state.epochCursor->digest = {};
+    rejects([&] { reopened.putTipState(state); });
+    state.epochCursor = storage::EpochCursor{tip.epochCursor->digest, crypto::sha256("round2")};
+    require(!state.sameCommitments(tip), "A different epoch cursor matched the old slot.");
     state.trees.at("burns").set("~after", "last");
     ++state.height;
     seal(state);

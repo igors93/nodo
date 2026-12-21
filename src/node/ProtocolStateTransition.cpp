@@ -9,6 +9,7 @@
 #include "core/Transaction.hpp"
 #include "economics/StakeAccount.hpp"
 #include "node/FeeEconomics.hpp"
+#include "node/EpochParticipation.hpp"
 #include "node/MonetaryFirewall.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/ProtocolDomainCodec.hpp"
@@ -678,6 +679,7 @@ storage::PersistedTipState ProtocolStateTransition::buildPersistedTipState(
   } else {
     persisted.trees = executionTrees(tip.execution);
     persisted.trees.emplace("accounts", tip.accounts.storageTree());
+    if (persisted.height) persisted.epochCursor = runtime.epochAt(persisted.height).cursor();
   }
   for (const auto &[name, entry] : domains.entries()) {
     if (!entry.bytes) {

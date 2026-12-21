@@ -1,4 +1,5 @@
 #include "node/AuthenticatedReplayBase.hpp"
+#include "AuthenticatedAccountTip.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
 #include "node/BlockTransportCapacity.hpp"
@@ -880,7 +881,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
         baseState.accounts, baseState.execution.validators,
         baseState.execution.penaltyLedger, baseState.execution.staking, baseState.execution.lots,
         baseState.execution.governance, baseState.execution.burns,
-        baseState.execution.encoded, chainStore, cacheConfig);
+        baseState.execution.encoded, chainStore, cacheConfig, persistedTip->epochCursor);
 
     // The saved state must identify its own artifact, including during catch-up.
     if (baseHeight > anchorHeight) {
@@ -963,7 +964,7 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
                             prevState.execution.staking, prevState.execution.lots,
                             prevState.execution.governance,
                             prevState.execution.burns,
-                            prevState.execution.encoded, nullptr, cacheConfig);
+                            prevState.execution.encoded, nullptr, cacheConfig, prevTip->epochCursor);
                     }
                 } catch (const std::exception&) {
                     probeRuntime.reset();
@@ -1225,10 +1226,12 @@ RuntimeStateLoadResult RuntimeStateLoader::loadAuthenticatedTip(
     }
     chainStore->setDurableSync(true);
     chainStore->sync();
-    if (replayedDeltaCount > 0) {
-        chainStore->putTipState(
-            ProtocolStateTransition::buildPersistedTipState(runtime, lastArtifactFileHash));
+    if (replayedDeltaCount > 0 || (baseHeight && !persistedTip->epochCursor)) {
+        persistedTip = ProtocolStateTransition::buildPersistedTipState(runtime, lastArtifactFileHash);
+        chainStore->putTipState(*persistedTip);
     }
+    runtime.markEpochPublished();
+    AuthenticatedAccountTip::bind(runtime, *persistedTip);
     return RuntimeStateLoadResult::loaded(
         runtime, manifest, static_cast<std::size_t>(targetHeight - anchorHeight),
         mempoolLoad.loadedTransactionCount(), {}, true, replayedDeltaCount);
@@ -1603,8 +1606,10 @@ RuntimeStateLoadResult RuntimeStateLoader::replay(
 
     // Only a successfully validated canonical replay may repair a damaged
     // slot. A failed audit leaves both files available for diagnosis.
-    chainStore->repairTipStateAfterReplay(
-        ProtocolStateTransition::buildPersistedTipState(runtime, lastArtifactFileHash));
+    const auto rebuiltTip = ProtocolStateTransition::buildPersistedTipState(runtime, lastArtifactFileHash);
+    chainStore->repairTipStateAfterReplay(rebuiltTip);
+    runtime.markEpochPublished();
+    AuthenticatedAccountTip::bind(runtime, rebuiltTip);
 
     return RuntimeStateLoadResult::loaded(
         runtime, manifest,

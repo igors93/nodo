@@ -4,8 +4,9 @@
 #include "serialization/CanonicalReader.hpp"
 #include "serialization/CanonicalWriter.hpp"
 
+#include "utils/AtomicSharedPtr.hpp"
+
 #include <algorithm>
-#include <atomic>
 #include <bit>
 #include <limits>
 #include <stdexcept>
@@ -171,7 +172,7 @@ struct DomainTree::Node {
   struct Deferred {
     std::shared_ptr<const Source> source;
     Page page;
-    mutable std::atomic<Ptr> resolved;
+    mutable utils::AtomicSharedPtr<const Node> resolved;
   };
   struct Location {
     std::weak_ptr<const void> store;
@@ -183,7 +184,7 @@ struct DomainTree::Node {
   const Body body;
   // At most one hint per node. An invalidated generation or a different
   // store requires fresh references even when logical hashes coincide.
-  mutable std::atomic<std::shared_ptr<const Location>> location;
+  mutable utils::AtomicSharedPtr<const Location> location;
 
   Node(Subtree state, Body contents) : meta(state), body(std::move(contents)) {}
 

@@ -4,8 +4,9 @@
 #include "core/StateRootCalculator.hpp"
 #include "serialization/ObjectCodec.hpp"
 
+#include "utils/AtomicSharedPtr.hpp"
+
 #include <algorithm>
-#include <atomic>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -96,7 +97,7 @@ MonetaryLots CoinLotsDomainCodec::decode(std::string_view bytes) {
     std::string bytes;
     MonetaryLots lots;
   };
-  static std::atomic<std::shared_ptr<const Decoded>> last;
+  static utils::AtomicSharedPtr<const Decoded> last;
   if (const auto hit = last.load(std::memory_order_acquire); hit && hit->bytes == bytes)
     return hit->lots;
   auto lots = MonetaryLots::decode(bytes);

@@ -2,6 +2,7 @@
 #include "../../common/TestFramework.hpp"
 
 #include "crypto/Bls12381SignatureProvider.hpp"
+#include "node/EpochParticipation.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "node/consensus/DurableVote.hpp"
@@ -93,6 +94,10 @@ void run() {
   const auto initial = HistoryPruningEngine::run(dir, f.genesis, normal, start + 1);
   require(initial.success(), "Cannot select NORMAL: " + initial.reason);
   std::vector<crypto::Hash256> ids, hashes;
+  const auto replayEpoch = [&](const NodeRuntime &runtime, std::uint64_t h) {
+    return EpochCheckpoint::capture(f.genesis.networkParameters().chainId(), runtime.blockchain(),
+                                    runtime.validatorSetHistory(), runtime.finalizationRegistry(), h);
+  };
   {
     auto staged = f.load().runtime();
     const RetainedHistory before(staged.blockchain(), &dir);
@@ -103,11 +108,17 @@ void run() {
       ids.push_back(batch.back().finalizedTransactionIds().front());
       hashes.push_back(staged.blockchain().tipHash());
     }
+    for (const auto h : {8u, 16u, 24u}) {
+      require(staged.hasStagedEpoch(h) && staged.epochAt(h).encode() == replayEpoch(staged, h).encode(),
+              "Staged checkpoint did not retain its own finalized participation.");
+    }
     AtomicFile::setFaultHookForTesting(interruptSnapshotRemoval);
     const auto result = FinalizedBlockStore::persistBatch(dir, staged, batch, start + 271);
     AtomicFile::setFaultHookForTesting(nullptr);
     require(result.success() && result.maintenancePending(),
             "Expected committed batch with pending maintenance: " + result.reason());
+    require(!staged.hasStagedEpoch(8) && !staged.hasStagedEpoch(24),
+            "Published runtime retained private batch checkpoints.");
     require(fs::exists(dir.pruningJournalPath()) &&
                 fs::exists(FinalizedBlockStore::commitJournalPath(dir)) &&
                 !fs::exists(history.snapshotPath(8)),
@@ -124,6 +135,11 @@ void run() {
     auto recovered = f.load();
     const auto &runtime = recovered.runtime();
     const auto &chain = runtime.blockchain();
+    const auto expectedEpoch = replayEpoch(runtime, 27);
+    const auto tip = runtime.persistentChainStore()->loadTipState(27);
+    require(tip && tip->epochCursor == expectedEpoch.cursor() &&
+                runtime.epochAt(27).encode() == expectedEpoch.encode(),
+            "Recovery lost or repeated a round from the published batch.");
     const auto policy = HistoryPruningEngine::loadManifest(dir);
     require(!fs::exists(dir.pruningJournalPath()) &&
                 !fs::exists(FinalizedBlockStore::commitJournalPath(dir)) &&

@@ -651,6 +651,55 @@ void testTamperDetectionAndControlledRecovery() {
   const auto tip3 = runtime.persistentChainStore()->loadTipState(3);
   require(tip3.has_value(), "Expected previous tip state at height 3.");
 
+  // Both publication and authenticated reload must bind the exact directory.
+  // These replacements have valid slot checksums, including the one that
+  // changes only the artifact digest while leaving every domain untouched.
+  {
+    const auto reopened = node::RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer);
+    require(reopened.loaded(), reopened.reason());
+    const auto readAccounts = [&](const core::Blockchain &chain) {
+      return node::RuntimeAccountStateBuilder::accountStateViewAtTip(
+          genesis, chain, minFeeOf(genesis));
+    };
+    const auto store = runtime.persistentChainStore();
+    const auto reject = [&](const storage::PersistedTipState &replacement) {
+      store->putTipState(replacement);
+      for (const auto *chain : {&runtime.blockchain(), &reopened.runtime().blockchain()}) {
+        bool rejected = false;
+        try {
+          (void)readAccounts(*chain);
+        } catch (const std::exception &) {
+          rejected = true;
+        }
+        require(rejected, "A replacement directory authorized a cold account read.");
+      }
+    };
+    auto replacement = *tip4;
+    require(tip3->epochCursor && tip4->epochCursor, "Expected both persisted epoch cursors.");
+    replacement.epochCursor = tip3->epochCursor;
+    reject(replacement);
+    require(!node::RuntimeStateLoader::loadFromDataDirectory(dir, genesis, peer).loaded(),
+            "Restart accepted another height's epoch cursor.");
+    replacement = *tip4;
+    replacement.tipArtifactFileHash = tip3->tipArtifactFileHash;
+    reject(replacement);
+    replacement = *tip4;
+    replacement.trees.at("@coin_live") = tip3->trees.at("@coin_live");
+    reject(replacement);
+    replacement = *tip4;
+    auto accounts = core::AccountStateView::fromTree(replacement.trees.at("accounts"));
+    const auto original = accounts.accounts().at(0);
+    require(accounts.putAccount({original.address(), original.balance(), original.nonce() + 1}),
+            "Cannot prepare a different account nonce.");
+    replacement.trees.at("accounts") = accounts.storageTree();
+    replacement.accountRoot = accounts.stateRoot();
+    reject(replacement);
+    store->putTipState(*tip4);
+    require(readAccounts(runtime.blockchain()).stateRoot() == tip4->accountRoot &&
+                readAccounts(reopened.runtime().blockchain()).stateRoot() == tip4->accountRoot,
+            "Restoring the exact authenticated directory did not recover account reads.");
+  }
+
   // A) Forged valid-checksum tipstate with altered account balance must fail closed.
   {
     storage::PersistedTipState forged = *tip4;

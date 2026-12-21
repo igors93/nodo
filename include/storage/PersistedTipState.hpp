@@ -4,10 +4,12 @@
 #include "core/AccountState.hpp"
 #include "core/DomainTree.hpp"
 #include "crypto/Hash256.hpp"
+#include "storage/EpochCursor.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -45,6 +47,7 @@ struct PersistedTipState {
   std::map<std::string, std::string> protocolDomains;
 
   std::map<std::string, core::DomainTree> trees{};
+  std::optional<EpochCursor> epochCursor{};
 
   void validateTrees() const;
   // Compare a read-back directory before authenticating it against the

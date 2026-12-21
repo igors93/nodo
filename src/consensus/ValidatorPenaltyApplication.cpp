@@ -732,7 +732,8 @@ void ValidatorPenaltyLedger::updateTree(core::DomainTree &tree,
         previous ? previous->m_decisionsByPenaltyId : empty, m_decisionsByPenaltyId,
         [&](const auto *old, const auto *now) {
             if (now) tree.set(now->first.toBytes(), now->second.encode());
-            else tree.erase(old->first.toBytes());
+            else if (old) tree.erase(old->first.toBytes());
+            else throw std::logic_error("Missing penalty tree change.");
         });
 }
 

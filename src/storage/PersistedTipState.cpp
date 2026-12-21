@@ -17,6 +17,7 @@ namespace {
 constexpr std::size_t kMinAccountBytes = 1 + 4 + 8 + 8;
 constexpr std::size_t kMinDomainBytes = 4 + 4;
 constexpr std::uint32_t kTreeMarker = 0x54524531; // TRE1
+constexpr std::uint32_t kEpochMarker = 0x45504331; // EPC1, optional on pre-3.20.2 slots
 using Tree = core::DomainTree;
 constexpr auto kMaxRows = PersistedTipState::kMaxEncodedBytes / 8;
 
@@ -54,7 +55,8 @@ bool PersistedTipState::sameCommitments(const PersistedTipState &other) const {
   if (height != other.height || genesisConfigId != other.genesisConfigId ||
       blockHash != other.blockHash || stateRoot != other.stateRoot ||
       accountRoot != other.accountRoot || tipArtifactFileHash != other.tipArtifactFileHash ||
-      protocolDomains != other.protocolDomains || !accounts.empty() || !other.accounts.empty())
+      protocolDomains != other.protocolDomains || epochCursor != other.epochCursor ||
+      !accounts.empty() || !other.accounts.empty())
     return false;
   auto right = other.trees.begin();
   for (const auto &[name, tree] : trees) {
@@ -123,6 +125,15 @@ std::string PersistedTipState::encode() const {
     requireRoom(writer.size(), 8 + name.size() + payload.size());
     writer.writeString(name);
     writer.writeString(payload);
+  }
+
+  if (epochCursor) {
+    if (!height || epochCursor->parent.isZero() || epochCursor->digest.isZero())
+      throw std::invalid_argument("Invalid finalized epoch cursor.");
+    requireRoom(writer.size(), 68);
+    writer.writeUInt32(kEpochMarker);
+    writer.writeHash(epochCursor->parent);
+    writer.writeHash(epochCursor->digest);
   }
 
   // Portable images are self-contained and capped independently of the
@@ -205,8 +216,17 @@ PersistedTipState PersistedTipState::decode(std::string_view bytes) {
     state.protocolDomains.emplace(std::move(name), std::move(payload));
   }
 
-  if (reader.remaining()) {
-    if (reader.readUInt32() != kTreeMarker || !state.accounts.empty())
+  if (!reader.remaining()) return state;
+  auto marker = reader.readUInt32();
+  if (marker == kEpochMarker) {
+    state.epochCursor = EpochCursor{reader.readHash(), reader.readHash()};
+    if (!state.height || state.epochCursor->parent.isZero() || state.epochCursor->digest.isZero())
+      throw std::invalid_argument("Invalid finalized epoch cursor.");
+    if (!reader.remaining()) return state;
+    marker = reader.readUInt32();
+  }
+  {
+    if (marker != kTreeMarker || !state.accounts.empty())
       throw std::invalid_argument("Unexpected portable tip extension.");
     const auto count = reader.readCount(9);
     if (!count || count > Tree::kMaxKeyBytes)

@@ -1,4 +1,5 @@
 #include "node/RuntimeBlockPipeline.hpp"
+#include "config/HistoryParameters.hpp"
 #include "node/BlockTransportCapacity.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
 #include "storage/HistoryWriteLock.hpp"
@@ -191,6 +192,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
         ProtocolStateTransition::contextForNextBlockWithState(
             runtime, minimumFeeRawUnitsForRuntime(runtime), finalizedAt);
     executionTracker = tracker;
+    if (!executionTracker) throw std::logic_error("Missing protocol execution tracker.");
     governanceBeforeBlock = executionTracker->governance;
     enterStage("STATE_TRANSITION");
     transitionValidation =
@@ -381,9 +383,6 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     governancePolicySnapshot = Governance::buildPolicySnapshot(block.index());
     governanceActionGuards =
         Governance::buildActionGuards(governancePolicySnapshot);
-    if (!executionTracker) {
-      throw std::runtime_error("Missing governance execution tracker.");
-    }
     governanceSummary = Governance::buildSummary(
         block.index(), governanceActionGuards,
         static_cast<std::uint64_t>(
@@ -484,8 +483,7 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
   try {
     runtime.mutableSupplyState().applyFinalizedDelta(
         monetaryValidationResult.supplyDelta());
-    if (!executionTracker ||
-        executionTracker->supply != runtime.supplyState().latestSupply()) {
+    if (executionTracker->supply != runtime.supplyState().latestSupply()) {
       throw std::logic_error(
           "Canonical transaction execution and monetary supply diverged.");
     }
@@ -496,6 +494,13 @@ RuntimeBlockPipelineResult RuntimeBlockPipeline::applyCertifiedBlock(
     runtime.mutableMonetaryLots() = executionTracker->lots;
     runtime.mutableBurnRecords() = executionTracker->burns;
     runtime.setEncodedState(executionTracker->encoded);
+    runtime.appendFinalizedParticipation(block, finalizingValidatorSet, finalization.record());
+    if (runtime.m_epoch && runtime.persistentChainStore()) {
+      const auto params = config::HistoryParameters::forNetwork(
+          runtime.config().genesisConfig().networkParameters().networkName());
+      if (params.isCheckpointHeight(block.index()) || ValidatorSetSchedule::isBoundary(block.index()))
+        runtime.m_stagedEpochs.insert_or_assign(block.index(), runtime.m_epoch);
+    }
 
     enterStage("SLASHING_AUDIT");
     const FinalizedSlashingEvidenceAuditResult slashingAudit =

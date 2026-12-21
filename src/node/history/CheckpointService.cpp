@@ -8,6 +8,7 @@
 #include "node/FinalizedBlockStore.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/EpochRewardSettlementService.hpp"
+#include "node/ValidatorSetSchedule.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/history/FullProtocolStateSnapshot.hpp"
 #include "node/history/HistoryPruningEngine.hpp"
@@ -348,8 +349,12 @@ void CheckpointService::persistIntermediateCheckpoints(
   }
   const auto source = runtimeBlockSource(runtime);
   const auto context = crypto::ProtocolCryptoContext::fromNetworkName(params.networkName());
-  auto epoch = cursor ? EpochCheckpoint::capture(genesis.networkParameters().chainId(), chain,
-      runtime.validatorSetHistory(), runtime.finalizationRegistry(), cursor) : EpochCheckpoint{};
+  auto epoch = runtime.epochAt(cursor);
+  if (parent && parent->epochCursor && (!cursor || epoch.cursor() != *parent->epochCursor))
+    throw std::runtime_error("Pre-batch epoch cursor disagrees with finalized history.");
+  // Live sync already collected each QC on its private runtime. Only
+  // journal recovery without those immutable views has to collect again.
+  const bool useStaged = parent && runtime.hasStagedEpoch(last);
   for (auto height = cursor + 1; height <= last; ++height) {
     const auto block = chain.blockByHeight(height);
     if (!block || block->index() != height || chain.hashAtHeight(height - 1) != block->previousHash())
@@ -361,7 +366,13 @@ void CheckpointService::persistIntermediateCheckpoints(
       throw std::runtime_error("Missing verified finality at intermediate checkpoint.");
     EpochRewardSettlementService::verifySettlement(epoch, *block, replay.execution.supply,
         genesis.networkParameters().chainId(), replay.validatorSetHistory);
-    epoch.append(genesis.networkParameters().chainId(), *block, validators, record->quorumCertificate());
+    if (!useStaged) {
+      epoch.append(genesis.networkParameters().chainId(), *block, validators, record->quorumCertificate());
+    } else if (params.isCheckpointHeight(height) || ValidatorSetSchedule::isBoundary(height)) {
+      epoch = runtime.epochAt(height);
+      if (!epoch.matchesTip(height, block->hash(), record->quorumCertificate()))
+        throw std::runtime_error("Batch participation differs from stored finality.");
+    }
     replay = ProtocolStateTransition::replayBlock(
         genesis, replay, *block, checkedMinimumFee(genesis), block->timestamp());
     if (block->stateRoot() != replay.stateRoot || block->receiptsRoot() != replay.receiptsRoot)
@@ -440,8 +451,7 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
     const ProtocolReplayState replay =
         ProtocolStateTransition::replayStateFromRuntime(
             runtime, checkedMinimumFee(genesisConfig));
-    const auto epoch = EpochCheckpoint::capture(genesisConfig.networkParameters().chainId(),
-        runtime.blockchain(), replay.validatorSetHistory, runtime.finalizationRegistry(), tip.index());
+    const auto epoch = runtime.epochAt(tip.index());
     auto frontier = base ? base->archive() : ArchiveFrontier{};
     const auto previous = tip.index() - parameters.checkpointIntervalBlocks();
     if (previous && (!base || previous > base->checkpoint().height())) {

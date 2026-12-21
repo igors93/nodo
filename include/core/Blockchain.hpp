@@ -20,6 +20,7 @@
 #include <vector>
 
 namespace nodo::node {
+class AuthenticatedAccountTip;
 class AuthenticatedReplayBase;
 }
 
@@ -166,6 +167,10 @@ public:
   std::string serialize() const;
 
 private:
+  friend class node::AuthenticatedAccountTip;
+  // Process-local binding of the validated tip directory to this immutable
+  // chain version. Never serialize it or derive it from an index on open.
+  std::optional<crypto::Hash256> m_authenticatedAccountTip;
   using BlockPtr = std::shared_ptr<const Block>;
   using HashCache = utils::BoundedLruCache<crypto::Hash256, std::uint64_t>;
 

@@ -1242,7 +1242,8 @@ void ValidatorRegistry::updateTree(DomainTree &tree, const ValidatorRegistry *pr
   decltype(m_entries)::difference(previous ? previous->m_entries : empty, m_entries,
       [&](const auto *old, const auto *now) {
         if (now) tree.set(now->first, now->second.encode());
-        else tree.erase(old->first);
+        else if (old) tree.erase(old->first);
+        else throw std::logic_error("Missing validator tree change.");
       });
 }
 

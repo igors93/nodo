@@ -18,6 +18,8 @@
 #include "economics/BurnHistory.hpp"
 #include "p2p/LocalNodeSync.hpp"
 #include "p2p/PeerMessage.hpp"
+#include "storage/EpochCursor.hpp"
+#include "utils/PersistentMap.hpp"
 
 #include <cstddef>
 #include <map>
@@ -33,6 +35,7 @@ class PersistentChainStore;
 namespace nodo::node {
 
 struct CertifiedAlarmReport;
+class EpochCheckpoint;
 
 struct EncodedProtocolState;
 
@@ -177,6 +180,12 @@ public:
   core::ValidatorSetHistory &mutableValidatorSetHistory();
   const consensus::BlockFinalizationRegistry &finalizationRegistry() const;
   consensus::BlockFinalizationRegistry &mutableFinalizationRegistry();
+  EpochCheckpoint epochAt(std::uint64_t height) const;
+  // Called on the staged runtime only, after settlement and finality checks.
+  void appendFinalizedParticipation(const core::Block &block,
+      const core::ValidatorRegistry &validators, const consensus::FinalizedBlockRecord &record);
+  void markEpochPublished() noexcept;
+  bool hasStagedEpoch(std::uint64_t height) const;
   const consensus::ConsensusRoundManager &consensusRoundManager() const;
   consensus::ConsensusRoundManager &mutableConsensusRoundManager();
   const mempool::Mempool &mempool() const;
@@ -234,7 +243,8 @@ public:
       economics::BurnHistory burns,
       std::shared_ptr<const EncodedProtocolState> encodedState,
       std::shared_ptr<storage::PersistentChainStore> store,
-      RuntimeStorageCacheConfig cacheConfig);
+      RuntimeStorageCacheConfig cacheConfig,
+      std::optional<storage::EpochCursor> epochCursor = std::nullopt);
 
   // Attach a persistent indexed disk store and bounded caches across
   // blockchain, finalization registry, validator-set history, state pruner,
@@ -301,6 +311,12 @@ private:
   core::ValidatorRegistry m_validatorRegistry;
   core::ValidatorSetHistory m_validatorSetHistory;
   consensus::BlockFinalizationRegistry m_finalizationRegistry;
+  std::shared_ptr<const EpochCheckpoint> m_epoch;
+  std::shared_ptr<const EpochCheckpoint> m_publishedEpoch;
+  // Only a private sync batch retains intermediate checkpoint and
+  // settlement boundaries. Copies share the already finalized pages.
+  friend class RuntimeBlockPipeline;
+  utils::PersistentMap<std::uint64_t, std::shared_ptr<const EpochCheckpoint>> m_stagedEpochs;
   consensus::ConsensusRoundManager m_consensusRoundManager;
   mempool::Mempool m_mempool;
   LocalPeerManager m_peerManager;

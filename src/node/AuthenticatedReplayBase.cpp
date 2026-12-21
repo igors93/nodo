@@ -346,6 +346,7 @@ NodeRuntime AuthenticatedReplayBase::install(
   if (!published.loaded()) {
     throw std::runtime_error(published.reason());
   }
+  runtime.markEpochPublished();
   return runtime;
 }
 

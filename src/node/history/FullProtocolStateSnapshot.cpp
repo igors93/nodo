@@ -257,8 +257,7 @@ FullProtocolStateSnapshot::fromRuntime(const NodeRuntime &runtime) {
   }
   return fromReplayState(genesisConfig, chain.tipHeight(), chain.tipHash(),
                          chain.tipTimestamp(), replay,
-                         EpochCheckpoint::capture(id, chain, replay.validatorSetHistory,
-                                                  runtime.finalizationRegistry(), chain.tipHeight()),
+                         runtime.epochAt(chain.tipHeight()),
                          std::move(archive));
 }
 

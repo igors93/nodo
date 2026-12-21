@@ -1,6 +1,7 @@
 #include "node/SnapshotCapacity.hpp"
 #include "utils/Logger.hpp"
 #include "node/BlockTransportCapacity.hpp"
+#include "AuthenticatedAccountTip.hpp"
 #include "FinalizationTransaction.hpp"
 
 #include "consensus/ConsensusRecoveryStore.hpp"
@@ -340,6 +341,7 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
   transactions.apply(runtime);
   const auto state = ProtocolStateTransition::buildPersistedTipState(
       runtime, journal.artifacts.back().digest);
+  AuthenticatedAccountTip::bind(runtime, state);
   journal.summary = backup(dir.runtimeSnapshotPath());
   journal.round = backup(dir.consensusRecoveryPath());
   journal.undo = PersistentChainStore::captureAppendUndo(directory, parent.latestBlockHeight());
@@ -416,9 +418,11 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
     transactions.cleanup(dir);
     maintenance(dir, runtime, journal.target, journal.parent.latestBlockHeight());
   } catch (const std::exception &error) {
+    runtime.markEpochPublished();
     return Result::stored(journal.target, tipPath,
         std::string("Finalized block published. Maintenance failed: ") + error.what());
   }
+  runtime.markEpochPublished();
   return success;
 }
 

@@ -1325,6 +1325,7 @@ void GovernanceExecutor::refreshCommitment(const core::DomainTree *verified) {
       decltype(m_appliedChanges)::difference(prior, current, [&](const auto *old, const auto *now) {
         serialization::CanonicalWriter key;
         key.writeUInt8(tag);
+        if (!now && !old) throw std::logic_error("Missing governance change.");
         key.writeUInt64(now ? now->first : old->first);
         if (now) next->tree.set(key.byteString(), now->second.encode());
         else next->tree.erase(key.byteString());
@@ -1338,7 +1339,9 @@ void GovernanceExecutor::refreshCommitment(const core::DomainTree *verified) {
     const decltype(ProposalState::votes) noVotes;
     decltype(m_proposals)::difference(before.proposals, m_proposals,
         [&](const auto *old, const auto *now) {
-          const auto id = (now ? now->first : old->first).toBytes();
+          const auto *entry = now ? now : old;
+          if (!entry) throw std::logic_error("Missing proposal change.");
+          const auto id = entry->first.toBytes();
           if (now) {
             serialization::CanonicalWriter value;
             writeProposalFields(value, now->first, now->second, false);
@@ -1349,6 +1352,7 @@ void GovernanceExecutor::refreshCommitment(const core::DomainTree *verified) {
           decltype(ProposalState::votes)::difference(
               old ? old->second.votes : noVotes, now ? now->second.votes : noVotes,
               [&](const auto *prior, const auto *vote) {
+                if (!vote && !prior) throw std::logic_error("Missing ballot change.");
                 if (!vote) return next->tree.erase("V" + id + prior->first);
                 serialization::CanonicalWriter value;
                 writeVote(value, vote->first, vote->second);

@@ -47,6 +47,7 @@ void Blockchain::appendChecked(const Block &block) {
   }
   m_previousBlock = std::move(m_latestBlock);
   m_latestBlock = std::move(value);
+  m_authenticatedAccountTip.reset();
   ++m_blockCount;
 }
 
@@ -113,6 +114,7 @@ void Blockchain::attachBackingStore(
   // Staged copies may share the old caches. Never resize them in place.
   auto blocks = std::make_shared<BlockCache>(maxCachedBlocks);
   auto hashes = std::make_shared<HashCache>(maxCachedHashes);
+  if (switching) m_authenticatedAccountTip.reset();
   m_backingStore = std::move(backingStore);
   m_blockCache = std::move(blocks);
   m_hashCache = std::move(hashes);

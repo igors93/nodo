@@ -1305,11 +1305,20 @@ phase gate. Each unresolved contradiction below blocks that gate.
     audit, import and pruning retain independent verification.
     [Publication tests](../tests/node/history/CheckpointPublicationTests.cpp)
     cover both snapshot encodings, retries and inconsistent stored data.
-  - [ ] **3.20.2 · Maintain epoch participation incrementally.**
-    Append each finalized round and signer bitmap once. Persist the
-    continuation with the authenticated tip and verify settlement before
-    rolling the epoch. Compare scores and participation against independent
-    replay across batches, restarts, validator changes and pinned bases.
+  - [x] **3.20.2 · Maintain epoch participation incrementally.**
+    [EpochCheckpoint](../src/node/EpochParticipation.cpp) appends finalized
+    rounds and signer bitmaps to shared pages. A batch retains the views
+    needed at checkpoint and settlement boundaries until publication.
+    The finalization journal binds a rolling cursor to the A/B tip. The
+    existing QC and settlement records supply the durable rows. On restart,
+    check the tip immediately and verify the saved prefix once before
+    exporting it or settling rewards. Older slots rebuild the cursor from
+    verified history. Settlement must match before the next epoch starts.
+    [Continuation tests](../tests/node/history/EpochContinuationTests.cpp)
+    compare canonical bytes, scores, pinned bases and key rotation against
+    independent evidence. [Batch recovery](../tests/node/history/RetainedHistoryTests.cpp)
+    and [slot rollback](../tests/storage/IncrementalTipStateTests.cpp) cover
+    interrupted publication and restart.
   - [ ] **3.20.3 · Verify archive extensions incrementally.**
     Bind the saved frontier to a verified checkpoint and check newly sealed
     segments on publication. Retain independent reconstruction for audit

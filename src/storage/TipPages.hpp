@@ -92,9 +92,9 @@ inline std::string metadata(const PersistedTipState &state) {
 // New leaves and their paths are emitted in postorder. Adjacent small
 // nodes share physical writes, but every reference has its own checksum.
 template <class File>
-std::string append(const PersistedTipState &state, const std::filesystem::path &path,
+std::string append(const PersistedTipState &state, const std::string &header,
+                   const std::filesystem::path &path,
                    std::uint64_t &end, const auto &tokenFor) {
-  const auto header = metadata(state);
   // Publish the name durably before any append, even in deferred batches.
   // The existing empty file case retries a crash between rename and the
   // namespace barrier. Subsequent appends need only sync the open file.

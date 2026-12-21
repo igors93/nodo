@@ -4,6 +4,7 @@
 #include "core/BlockCapacity.hpp"
 
 #include "node/CanonicalSlashingTransition.hpp"
+#include "node/EpochParticipation.hpp"
 #include "node/consensus/ConsensusHeight.hpp"
 
 #include "consensus/ProposerSchedule.hpp"
@@ -368,6 +369,57 @@ NodeRuntime::mutableFinalizationRegistry() {
   return m_finalizationRegistry;
 }
 
+EpochCheckpoint NodeRuntime::epochAt(std::uint64_t height) const {
+  const auto &chain = m_blockchain;
+  if (!height && !chain.baseHeight()) return {};
+  const auto *staged = m_stagedEpochs.get(height);
+  const auto &epoch = staged ? *staged :
+      (m_epoch && m_epoch->height() == height ? m_epoch : m_publishedEpoch);
+  if (epoch && epoch->height() == height) {
+    const auto hash = chain.hashAtHeight(height);
+    const auto record = m_finalizationRegistry.findRecordForHeight(height);
+    const auto *qc = record ? &record->quorumCertificate()
+        : (height == chain.baseHeight() && chain.checkpointHeader()
+               ? &chain.checkpointHeader()->quorumCertificate() : nullptr);
+    if (!hash || !qc || !epoch->matchesTip(height, *hash, *qc))
+      throw std::logic_error("Epoch participation disagrees with the finalized tip.");
+    return *epoch;
+  }
+  // Recovery may have only the post-batch slot. Older checkpoints and
+  // historical profiles must be reconstructed from their own evidence.
+  if (m_epoch && height == chain.tipHeight())
+    throw std::logic_error("Missing participation for the finalized tip.");
+  const auto &params = m_config.genesisConfig().networkParameters();
+  const auto context = crypto::ProtocolCryptoContext::fromNetworkName(params.networkName());
+  return EpochCheckpoint::capture(params.chainId(), chain, m_validatorSetHistory,
+                                  m_finalizationRegistry, height,
+                                  params.isHistoricalReplay() ? nullptr : &context);
+}
+
+void NodeRuntime::appendFinalizedParticipation(
+    const core::Block &block, const core::ValidatorRegistry &validators,
+    const consensus::FinalizedBlockRecord &record) {
+  const auto &params = m_config.genesisConfig().networkParameters();
+  if (params.isHistoricalReplay()) return;
+  if (!block.index() || block.index() != m_blockchain.tipHeight() ||
+      block.hash() != m_blockchain.tipHash() || !record.matchesBlock(block) ||
+      block.index() != m_finalizationRegistry.highestFinalizedHeight() ||
+      (m_epoch && m_epoch->height() != block.index() - 1))
+    throw std::logic_error("Invalid finalized participation sequence.");
+  auto next = m_epoch ? *m_epoch : epochAt(block.index() - 1);
+  next.append(params.chainId(), block, validators, record.quorumCertificate());
+  m_epoch = std::make_shared<const EpochCheckpoint>(std::move(next));
+}
+
+bool NodeRuntime::hasStagedEpoch(std::uint64_t height) const {
+  return m_stagedEpochs.contains(height);
+}
+
+void NodeRuntime::markEpochPublished() noexcept {
+  m_publishedEpoch = m_epoch;
+  m_stagedEpochs.clear();
+}
+
 const consensus::ConsensusRoundManager &
 NodeRuntime::consensusRoundManager() const {
   return m_consensusRoundManager;
@@ -498,7 +550,7 @@ NodeRuntime NodeRuntime::openAuthenticatedFromStore(
     economics::BurnHistory burns,
     std::shared_ptr<const EncodedProtocolState> encodedState,
     std::shared_ptr<storage::PersistentChainStore> store,
-    RuntimeStorageCacheConfig cacheConfig) {
+    RuntimeStorageCacheConfig cacheConfig, std::optional<storage::EpochCursor> epochCursor) {
   NodeRuntime runtime;
   runtime.m_config = std::move(config);
   runtime.m_status = NodeRuntimeStatus::RUNNING;
@@ -539,6 +591,11 @@ NodeRuntime NodeRuntime::openAuthenticatedFromStore(
   if (!root || root != expected)
     throw std::invalid_argument("Persisted runtime domains disagree with the authenticated tip.");
   runtime.m_encodedState = std::move(state.execution.encoded);
+  const auto &params = genesis.networkParameters();
+  runtime.m_epoch = std::make_shared<const EpochCheckpoint>(EpochCheckpoint::resume(
+      params.chainId(), params.networkName(), runtime.m_blockchain,
+      runtime.m_validatorSetHistory, runtime.m_finalizationRegistry, epochCursor));
+  runtime.markEpochPublished();
 
   if (!runtime.m_blockchain.empty() &&
       runtime.m_validatorSetHistory.hasSet(runtime.m_blockchain.nextHeight())) {

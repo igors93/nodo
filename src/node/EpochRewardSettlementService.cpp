@@ -206,8 +206,7 @@ EpochRewardSettlement EpochRewardSettlementService::buildFromFinalizedHistory(
     }
     const auto& history = runtime.validatorSetHistory();
     const auto& chainId = runtime.config().genesisConfig().networkParameters().chainId();
-    const auto checkpoint = EpochCheckpoint::capture(
-        chainId, runtime.blockchain(), history, runtime.finalizationRegistry(), candidateHeight - 1);
+    const auto checkpoint = runtime.epochAt(candidateHeight - 1);
     auto [distribution, canonical] = rewardBundle(
         checkpoint, chainId, history, supplyBefore, candidateTimestamp);
     const auto rewardDistributions = RewardDistributionCalculator::buildFromEpochRewards(
