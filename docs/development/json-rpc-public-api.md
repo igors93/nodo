@@ -175,6 +175,11 @@ Only `blockBodySafeBelowHeight` expresses authorized removal and stays zero in V
 checkpoint requests can return a retry error while a journal is pending
 or a policy change awaits publication.
 
+The archive status field `rewardShareBasisPoints` describes a development
+reference parameter. With `networkProofOfArchivalActive` false it grants
+no payout. [Cooperative protection](../spec/adr-0018-cooperative-protection.md)
+will require separate proof and credit queries under roadmap 8.8.
+
 ## Light client methods
 
 ```text
@@ -232,7 +237,8 @@ stake_auditStatus
 
 Pass `validator` to the status, pending unbonding and validator stake
 queries. Use `positionId` for one position or an optional owner `address`
-to filter the list.
+to filter the list. A position's `rewardsPendingRawUnits` belongs to
+staking. It cannot report a provisional hour or a redistribution.
 
 ### Voting power at the next height
 

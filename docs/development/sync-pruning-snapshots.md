@@ -326,7 +326,7 @@ stale pin or pending recovery leaves the covered range empty.
 
 The experiment has no writer or journal and cannot supply authorization
 to the live engine. Response heights and operator identities still lack
-on-chain settlement and recovery checks (6.9 and 9B.4). Neither a
+on-chain verification and recovery checks (6.9 and 9B.4). Neither a
 successful rehearsal nor `archive self-audit` enables body deletion.
 
 ### Interruption and migration
@@ -386,5 +386,16 @@ constructs a challenge from a locally stored seed block and verifies the
 proof with a local test identity. It defaults to the latest committed
 segment or accepts `--segment INDEX`. A suitable challenge round and seed
 block must exist. Local success does not demonstrate independent replicas.
-Network challenges, on-chain proofs and archival rewards remain open
-(roadmap 6.9).
+Neither the storage mode nor a self-audit starts a paid protection cycle.
+The development RPC reports `networkProofOfArchivalActive=false`.
+Its `rewardShareBasisPoints` field is a reference parameter and grants
+no payment.
+
+The planned [cooperative protection role](../overview/proof-of-protection.md)
+allows a participant with zero NODO to start without an archive or a
+bond. Accepting responsibility for an assigned archival replica is a
+separate bonded commitment under [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md).
+Roadmap 6.9 must verify custody on chain before 6.11 can count its work
+toward an [hourly cycle](../spec/adr-0018-cooperative-protection.md).
+Ending a cycle early forfeits its provisional share without releasing
+custody. Reward eligibility never enables block body deletion.

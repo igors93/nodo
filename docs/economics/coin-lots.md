@@ -80,6 +80,28 @@ aggregate cannot excuse an incorrect owner, nonce or proposal payment.
 these checks through voting, finalization, peer import, reload and
 [checkpoint installation](../development/sync-pruning-snapshots.md#bootstrap-from-a-checkpoint).
 
+## Cooperative protection credits in the proposed successor
+
+Under [ADR 0018](../spec/adr-0018-cooperative-protection.md), an estimate
+for a running cycle creates no coin lot, balance, stake or treasury claim.
+An incomplete hour therefore requires no debit or burn. The ledger
+distinguishes a completed cycle's base credit from a later supplement
+for redistributed shares. The supplement excludes the base already
+credited for the same work.
+
+Each positive credit must identify the beneficiary, original interval
+allocations, governing rules and unique settlement authorization.
+The ledger must reject duplicate credits even when evidence is presented
+in a different batch. A recipient with no prior lots must be able to
+receive a first credit. A zero payment creates no lot.
+
+Replay must reconstruct eligibility and amounts from the committed work
+history, match credits to the [issuance budget](monetary-policy.md#emission-principle)
+and reconcile the resulting owner balances and supply. Recovery and
+checkpoint import must preserve both pending cycles and consumed
+authorizations. The development validator reward bundle remains specific
+to its original execution profile.
+
 ## Profile boundaries
 
 The `nodo/0.13` historical reader preserves its original seven domains

@@ -19,10 +19,11 @@ the conflicting signed votes and proposals in protocol v1 section 3.
 Inactivity may cause only a reversible **eligibility suspension** after a
 complete epoch of low QC participation. It does not change the set that
 signed an old height. Suspended stake stays locked, owned and slashable for
-real equivocation evidence; no tokens are destroyed. The validator receives
-no QC-participation reward for heights where it is absent from the selected
-finalized QC. Rewards and score calculations must use the same authenticated
-counts, never local gossip or proposer claims.
+real equivocation evidence. No tokens are destroyed for inactivity.
+Absent validators receive no participation credit for that QC. Validator
+scores and any profile-specific participation rewards use the same
+authenticated counts. V1 makes no automatic validator payment. The
+cooperative protection budget is independent of these counters.
 
 ## Deterministic window
 
@@ -135,8 +136,10 @@ The [v1 codec](../../src/serialization/V1CanonicalCodec.cpp)
 encodes the tag-13 leaf and tag-10 record. Phase 4.8 must
 derive counters from independently verified parent QCs on production, vote,
 replay, import and snapshot paths. Phase 5.3 must prove the leaf at sync
-checkpoints. Phase 6.3 must apply bounded suspension and unjail; Phase 6.4
-must tie rewards to authenticated participation. In the development node
+checkpoints. Phase 6.3 must apply bounded suspension and unjail. Phase 6.4
+must bind validator scores to authenticated participation. A QC cannot
+qualify a [cooperative protection hour](adr-0018-cooperative-protection.md).
+In the development node
 [ValidatorPenaltyRecord](../../src/economics/ValidatorPenaltyRecord.cpp)
 accepts `DOUBLE_SIGN` with `SCORE_REDUCTION`. The separate
 [slashing transition](../../src/node/CanonicalSlashingTransition.cpp)

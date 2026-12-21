@@ -8,7 +8,11 @@
 | PREVOTE | First voting phase used to signal support for a candidate block. |
 | PRECOMMIT | Final voting phase used to form finality evidence. |
 | Validator | An active set member. The development runtime uses BLS consensus keys and separate Ed25519 peer identities. V1 specifies Ed25519 consensus signatures. |
-| Proof of Protection | Native accounting for measurable security work. BFT determines finality. |
+| Proof of Protection | [Proposed native accounting](../spec/adr-0018-cooperative-protection.md) for useful, verified work on Nodo. BFT determines finality. |
+| Protector | A participant contributing confirmed work under user-selected resource limits. Basic participation requires no initial balance or validator stake. |
+| Protection cycle | An individual period of 3,600 seconds of verified service in finalized time. Each hour must qualify independently. |
+| Protection slice | A short shared interval for measuring work and distributing one bounded allocation among eligible cycles. |
+| Redistribution | A supplement to the qualified participants in the original slice when another cycle fails to complete. With no qualifiers, the allocation expires unissued. |
 | Proof of Archival | Evidence of history retention under [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md). On-chain proof settlement remains open. |
 | Observer | A peer that runs without a consensus signer. Its RPC views still show the chain’s validators. |
 | Validator weight | Linear voting power from the frozen set for a height. Genesis weight comes from [distinct locked stake lots](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations). |

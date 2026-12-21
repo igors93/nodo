@@ -132,8 +132,14 @@ keeps the original block ID through a crash and a change of proposer.
 The model assumes a successful synchronization window and durable signing.
 The live node still has to establish those conditions under Phase 4.
 
-## What Proof of Protection does not replace
+## Consensus and cooperative protection
 
 Consensus determines finality. The [economics layer](../economics/economics-overview.md)
 uses finalized participation and other records for development rewards
 and accountability.
+
+Under [ADR 0018](../spec/adr-0018-cooperative-protection.md), finalized
+time and accepted service evidence determine each protector's complete
+hours. Voting power still comes from the frozen validator set. A proof
+of useful work grants no authority to vote, propose or finalize blocks.
+Validator participation alone earns no share of the cooperative pool.

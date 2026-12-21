@@ -1,16 +1,33 @@
 # Economics Overview
 
-The development node executes transfers, staking, burns, fee settlement,
-governance actions, treasury spending, epoch rewards and evidence-driven
-penalties. Its policy settings are provisional.
+Nodo separates validator consensus from [cooperative protection](../overview/proof-of-protection.md).
+Validators lock stake and participate in finality. The proposed rules
+let anyone start with zero NODO on any compatible hardware, from a home
+computer to specialized equipment. Each operator chooses local resource
+limits. A participant who delivers less useful work under a lower limit
+receives less weight. Hardware specifications and configured percentages
+carry no weight by themselves. The software does not yet pay these rewards.
+
+## Which rules apply?
+
+| Profile | Issuance and eligibility |
+| --- | --- |
+| Development `nodo/0.18` | The [epoch service](staking-rewards-and-penalties.md#rewards) pays validators from recorded consensus participation and scores. |
+| [Protocol V1](../spec/protocol-v1.md) | The genesis schedule authorizes issuance to the treasury. V1 has no automatic protection payouts. |
+| [Proposed successor](../spec/adr-0018-cooperative-protection.md) | Independent protectors qualify for each complete hour of verified coverage. Work determines relative shares within the authorized interval budget. |
+
+An implementation must select the rules that governed the finalized
+height. A later activation cannot reprice past work or grant retroactive
+rewards for old validator records.
 
 ## Economic domains
 
 | Area | Runtime evidence | Open work |
 | --- | --- | --- |
-| [Coin lots](coin-lots.md) | Committed funding and consumption history with per-owner, stake, deposit and treasury checks. | Safe archival retention and authenticated snapshot retrieval (3.17, 5.3). |
+| [Coin lots](coin-lots.md) | Committed funding and consumption history with per-owner, stake, deposit and treasury checks. | Authenticated snapshot retrieval (5.3) and traceable protection credits (6.11). |
 | [Monetary policy](monetary-policy.md) | Block supply delta, full fee burns, historical splits and development emission checks. | Genesis-bound issuance policy, epoch cadence and a receipt-level audit of effective slashes (6.10). |
 | [Staking and rewards](staking-rewards-and-penalties.md) | Stake positions, epoch set projection, participation records, scores and penalty ledger. | Conflict classification, retained liability, jail expiry (6.3) and economic analysis. |
+| [Cooperative protection](../spec/adr-0018-cooperative-protection.md) | The current runtime has no independent protector ledger. | Evidence, hourly eligibility, redistribution and settlement on the isolated successor network (6.11), then integration under V2 load (9B.4). |
 | [Governance](../governance/governance-overview.md) | Proposal state, vote weights and decisions. | Frozen electorate, protocol-controlled thresholds and replay-safe changes. |
 | [Treasury](../treasury/treasury-policy.md) | The reserved balance and individual payments reconcile with approved executions. | Destination restrictions (7.7), emergency controls and custody. |
 
@@ -24,7 +41,9 @@ movements. The current evidence does not prove all five invariants.
 
 Before a public network, the [roadmap](../roadmap.md) requires reviewed
 genesis supply, epoch length, inflation and reward caps, fees, minimum
-stake, unbonding periods, penalties, score effects and treasury limits.
+validator stake, unbonding periods, penalties, score effects and treasury limits.
 [Proof of Archival](../spec/adr-0014-bounded-storage-and-proof-of-archival.md)
-has reference calculations. The live state transition does not mint
-archival rewards.
+has reference calculations. Its provider obligations belong to the
+optional archival service in 6.9. A participant can offer computation
+without assuming custody of an archive. The live state transition does
+not mint archival rewards.

@@ -94,6 +94,15 @@ checks protect this bound. Exited entries remain available for historical
 accounting. Earlier development histories that exceed the new rules will
 fail validation. Check existing data before upgrading a development network.
 
+### Protection capacity in the proposed successor
+
+The validator bound above covers the development profile. The
+[cooperative service](../spec/adr-0018-cooperative-protection.md) will
+require its own proof, storage and settlement limits. Size batches against
+the full transport envelope, reserve progress for system work and preserve
+user capacity. Do not serialize the entire protector population at an
+hour or epoch boundary. Roadmap 6.11.7 requires worst-case measurements.
+
 ### Local admission and selection
 
 [Admission](../../src/node/TransactionAdmissionPolicy.cpp) simulates the

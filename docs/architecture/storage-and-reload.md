@@ -469,6 +469,16 @@ The verified score history and current epoch rows allow the next settlement
 even at an epoch boundary. The archived subtree roots let the node append
 new segment commitments without reading the missing prefix.
 
+The [cooperative protection design](../spec/adr-0018-cooperative-protection.md)
+requires a versioned successor snapshot. An installation in the middle
+of an hour must restore the same finalized coverage, open work assignments,
+consumed proof IDs, unresolved participant cycles and interval budgets
+as full replay. Persist the settlement cursor and its links to monetary
+lots atomically with the finalized state. Restart must preserve completed
+cycles, prevent duplicate payments and retain the evidence for pending
+redistribution. Time spent offline adds no coverage by itself. Existing
+checkpoint and validator epoch records cannot supply these fields.
+
 The [authenticated header](../../include/core/AuthenticatedCheckpointHeader.hpp)
 supplies the parent of **B + 1**. At **B** an identity lookup returns the block
 hash, while a body lookup by height or hash returns no result. A base-only

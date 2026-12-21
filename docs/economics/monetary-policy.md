@@ -70,6 +70,8 @@ requires a separate data directory for the current profile.
 
 ## Emission principle
 
+### Development validator rewards
+
 [EpochEmissionPolicy](../../src/economics/EpochEmissionPolicy.cpp)
 uses a target of 400 basis points divided across 365 assumed epochs and
 a 100 NODO zero-supply bootstrap cap. Development validator epochs span
@@ -77,6 +79,35 @@ a 100 NODO zero-supply bootstrap cap. Development validator epochs span
 uses a separate 525,600-block window. These counts do not enforce a
 calendar year. Actual issuance depends on settlement and work records.
 See [staking and rewards](staking-rewards-and-penalties.md).
+
+### Authorized protection budget in the proposed successor
+
+[ADR 0018](../spec/adr-0018-cooperative-protection.md) defines the
+allocation rules for [Proof of Protection](../overview/proof-of-protection.md).
+Each work interval has a maximum budget within the network's authorized
+issuance. Cooperative protection includes any eligible archival service.
+Its budget, consensus and other allocations share one overall limit. An accepted proof
+can earn credit once across all services. Neither fee burns nor treasury
+balances authorize extra issuance.
+
+Bind each interval to the policy and budget that applied when the work
+occurred. Keep enough headroom for unresolved shares across epoch and
+upgrade boundaries. Pending shares do not increase circulating supply.
+Account separately for base credits and later redistribution supplements.
+Every settled base amount counts toward the recipient's final share.
+Credit only the difference once all overlapping cycles are resolved.
+Apply the specified integer rounding without awarding a residual to
+the last beneficiary. Unallocated budget expires. No future interval
+can claim it or draw again on an earlier authorization.
+
+The reference [budget split](../../include/economics/ProtectionWorkType.hpp)
+reserves at least 60% for consensus and its
+[implementation](../../src/economics/ProtectionWorkType.cpp) allocates
+zero to useful compute. Both settings apply only to the reference model.
+The successor requires its own versioned allocation and work rules. The
+[archival calculator](../../src/economics/ArchivalRewardSchedule.cpp)
+alone cannot authorize issuance. Verify each assignment and outcome
+against finalized evidence first.
 
 ## Supply audit
 

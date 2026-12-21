@@ -75,6 +75,8 @@ guarantees that remain open in [roadmap 4.8–4.9](../roadmap.md).
 
 ## Rewards
 
+### Development validator settlement
+
 [EpochRewardSettlementService](../../src/node/EpochRewardSettlementService.cpp)
 settles the preceding epoch at heights `1 + k × 43,200` for positive
 integers `k`. The first settlement is at 43,201. It uses finalized blocks,
@@ -84,6 +86,33 @@ applies liquid rewards to validator accounts under the development
 [monetary policy](monetary-policy.md). The monetary ledger recomputes
 the distribution from the epoch records and parent supply, credits one
 lot per reward ID and checks the resulting account root.
+
+### Cooperative protection in the proposed successor
+
+The [protection rules](../spec/adr-0018-cooperative-protection.md) allow
+participation without validator registration, stake, an initial balance
+or an upfront fee for the basic path. A validator may also contribute
+independent work. Proposing, voting, holding stake and earning a validator
+score confer no additional share of the cooperative budget. Work cannot
+increase consensus weight or confer governance votes.
+
+Each participant qualifies in **successive, nonoverlapping hours** of
+verified coverage, each lasting 3,600 seconds in finalized protocol time.
+Completing the first hour does not unlock payment for subsequent partial
+hours. A participant who stops after 8 hours and 59 minutes keeps
+eligibility for eight hours.
+For each interval of the unfinished ninth hour, distribute the provisional
+share in proportion to the accepted work of other contributors in that
+interval who completed their corresponding cycles. Rejected proofs never
+create a share to redistribute. If nobody qualifies, leave the amount
+unissued. The unfinished time cannot carry into a new session.
+
+Once the hour is complete and the interval's evidence has closed, the
+participant earns the base share. Another participant's hour may have
+begun later. A separate supplement distributes forfeited shares after
+all overlapping cycles are resolved. Both types of credit can be batched
+independently of validator epoch boundaries. Early departure never debits
+an existing lot or triggers a validator slash.
 
 ## Validator score
 

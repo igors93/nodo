@@ -7,8 +7,9 @@ This decision authorizes no deployment, network profile or protocol bytes.
 ## Decision
 
 Nodo will launch commercially as a programmable Layer 1. Native BFT
-finalizes one chain, including contract execution. Proof of Protection
-will reward verifiable security work under native rules. Proof of Archival
+finalizes one chain, including contract execution. [Proof of Protection](adr-0018-cooperative-protection.md)
+will reward verified work in complete individual hours under native rules.
+Proof of Archival
 will protect the history needed to verify that work and rebuild state.
 Validators, governance, treasury and monetary policy remain native.
 Contracts cannot set their own rules for any of these functions.

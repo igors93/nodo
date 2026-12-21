@@ -204,8 +204,11 @@ Test counterfeit symbols, malicious callbacks and spoofed transfer events.
   as native functions. Authenticate assignments, retained code and history,
   proof deadlines and settlement from finalized data. Require independently
   recoverable replay before pruning code, state changes, receipts or logs.
-  Neither gas spent nor a contract event earns protection credit. No reward
-  can bypass the issuance cap or count work twice. Keep governance snapshots,
+  Follow [ADR 0018](../spec/adr-0018-cooperative-protection.md) for complete
+  hours, redistribution and bounded settlement. An archival task may earn
+  a single credit in that budget. Neither gas spent nor a contract event
+  earns protection credit. No reward can bypass the issuance cap or count
+  work twice. Keep governance snapshots,
   timelocks, validator liability, slashing and treasury authorization outside
   the VM. New privileges require a reviewed protocol upgrade.
 - Keep `nodo_*` methods and define an explicit [execution API](https://github.com/ethereum/execution-apis)

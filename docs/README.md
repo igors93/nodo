@@ -66,6 +66,7 @@ Start here if you are new to the project:
 - [Consensus formal model decision](spec/adr-0015-consensus-formal-model.md)
 - [Runtime binary profile](spec/adr-0016-runtime-binary-profile.md)
 - [Programmable Layer 1 and commercial launch](spec/adr-0017-programmable-l1.md)
+- [Cooperative protection and complete hours](spec/adr-0018-cooperative-protection.md)
 - [Protocol overview](protocol/protocol-overview.md)
 - [Consensus](protocol/consensus.md)
 - [Blocks and finalization](protocol/blocks-and-finalization.md)

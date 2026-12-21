@@ -53,6 +53,20 @@ This is a review checklist. See the [security model](security-model.md) for curr
 - treasury debit and credit targeting the same account
 - unreconciled slashing burns.
 
+## Cooperative protection review
+
+The [successor proposal](../spec/adr-0018-cooperative-protection.md)
+requires independent checks before activation.
+
+| Risk | Required evidence |
+| --- | --- |
+| Unfunded enrollment consumes verification capacity | Bounded admission and task queues preserve progress for consensus, ordinary transactions and a new participant with zero NODO. |
+| Duplicate assignments, collusion or forged work | Independent replay accepts each authorized service once and rejects self-reports, replayed challenges and unsupported coverage. |
+| Withheld proofs or selective exits divert provisional shares | Staggered sessions and related identities cannot manufacture demand, move rewards across intervals or invalidate completed hours. Measure censorship and review the redistribution incentives. |
+| Clock jumps, restarts or a protocol upgrade change eligibility | Reconstructed coverage and deadline decisions match the original signed records on both sides of each boundary. |
+| Offline credit or rounding creates duplicate money | An independent auditor reconciles each basic share, supplement, unissued amount, fractional obligation and monetary lot. |
+| Tasks exceed the operator's limits or access spending keys | Device tests demonstrate opt-in execution, enforced limits, immediate stop and separation of task credentials from wallet and validator keys. |
+
 ## Governance threats
 
 - duplicate votes

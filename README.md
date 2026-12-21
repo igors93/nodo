@@ -28,7 +28,20 @@
 
 Nodo is an experimental C++20 blockchain protocol foundation focused on making security work measurable, state auditable, economics controlled, and finalized history rebuildable.
 
-The goal is a **programmable Layer 1** with native Proof of Protection, Proof of Archival, governance and auditable monetary rules. First, qualify a fixed-function V1 on noncommercial networks. Commercial mainnet requires a tested, independently audited V2 with contract deployment and execution available from the first user block. [EVM compatibility](docs/architecture/programmable-l1.md#execution-profile-selection) is the preferred option pending evaluation.
+The goal is a **programmable Layer 1** with native Proof of Protection,
+Proof of Archival, governance and auditable monetary rules. First, qualify
+a fixed-function V1 on noncommercial networks. Commercial mainnet requires
+a tested, independently audited V2 with contract deployment and execution
+available from the first user block. [EVM compatibility](docs/architecture/programmable-l1.md#execution-profile-selection)
+is the preferred option pending evaluation.
+
+The planned [cooperative protection service](docs/overview/proof-of-protection.md)
+lets people start with zero NODO and choose how much of their equipment to
+use. Verified work in complete individual hours shares a capped budget.
+Leaving after 8 hours and 59 minutes preserves eight hours. The remaining
+share goes to others who qualified during the same intervals, or stays
+unissued if nobody qualified. [ADR 0018](docs/spec/adr-0018-cooperative-protection.md)
+describes the proposal. The current binary has no such earning mode.
 
 The repository currently provides a development runtime with localnet, testnet-candidate tooling, P2P transport, storage and replay checks, and governance and treasury evidence. Mainnet is blocked. The node does not run smart contracts.
 

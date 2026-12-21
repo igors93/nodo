@@ -65,7 +65,7 @@ block inclusion and execution.
 | `validator exit`, `validator unjail` | Specify `--validator ADDRESS` and `--key-id ID` for the funded Ed25519 owner. |
 | `stake lock`, `deposit`, `top-up`, `unlock`, `withdraw` | Supply the validator address or `--validator-key ID`, amount and owner key. Here the validator key identifies the target and `--owner ID` selects the transaction signer. |
 | `stake status`, `positions`, `audit` | `status` needs a validator target. `positions` supports owner and validator filters. |
-| `rewards status`, `slashing evidence` | Supply `--validator ADDRESS`. Without it the fallback is the transfer recipient. These commands inspect the tip artifact only. |
+| `rewards status`, `slashing evidence` | Supply `--validator ADDRESS`. Without it the fallback is the transfer recipient. These inspect only the tip artifact for the development validator. [Hourly protection](../overview/proof-of-protection.md) has no command in this version. |
 
 ## Storage and history
 

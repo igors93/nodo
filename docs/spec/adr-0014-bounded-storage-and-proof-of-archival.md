@@ -11,6 +11,11 @@ protocol with finalized provider proofs and tested archival recovery
 can authorize removal (6.9 and 9B.4). Live peer retrieval remains open
 (5.3 and 5.9).
 
+[ADR 0018](adr-0018-cooperative-protection.md) supersedes the original
+archival reward proposal. It defines how a successor protocol can credit
+verified custody work alongside other protection tasks. The retention
+and recovery requirements in this ADR still apply.
+
 ## Problem
 
 A blockchain whose every node keeps every block forever makes the storage a
@@ -20,13 +25,11 @@ often confused:
 1. **verifying the current state safely**; and
 2. **preserving the complete history**.
 
-A participant must be able to do (1) with bounded storage. The network as a
-whole must keep doing (2), and the participants who do it must be able to
-prove it and be paid for it.
-
-> Users do not need to carry the whole history, but the network rewards the
-> participants who preserve it and keep proving that it is still available.
-> Historical preservation is protection work. It never replaces consensus.
+A participant must be able to verify current state with bounded storage.
+The network as a whole must preserve the complete history. Operators
+who take custody of assigned segments must be able to demonstrate that
+they can still supply them. BFT consensus retains sole authority over
+finality.
 
 ## Node storage modes
 
@@ -97,8 +100,8 @@ previousCheckpointHeight, previousCheckpointId, [blockHeader]
 - `stateRoot` commits accounts and the [protocol domains](../../src/node/ProtocolDomainCodec.cpp)
   for supply, burns, staking, validators, validator weights, slashing and
   governance. `accountsRoot` alone does not prove the path to the block's
-  state root. The [coin-lot preview](../economics/coin-lots.md) remains
-  optional and live checkpoints omit that domain. The snapshot digest
+  state root. The current development profile requires the authenticated
+  [coin-lot ledger](../economics/coin-lots.md). The snapshot digest
   binds validator scores and pending participation separately.
 - `validatorSetRoot` identifies the frozen set for the height. It must
   match the QC's set root. `nextValidatorSetRoot` is the deterministic
@@ -227,7 +230,7 @@ The query window alone grants no deletion authority.
 | Finalized headers and QCs | Permanent (light clients and audits) |
 | Block bodies | Keep every local body in V1. The candidate range excludes the configured window and the network minimum |
 | Replay base | Bodies above the verified checkpoint base stay |
-| Reward settlement | Every block of the epoch whose settlement is pending |
+| Validator settlement | Every block of the epoch whose settlement is pending |
 | Governance in progress | From the creation of the oldest open proposal |
 | Treasury timelocks | From the oldest approved or queued action |
 | Archive availability | Require finalized proofs per segment from distinct bonded operators and verified provider recovery. A configured zero never authorizes removal |
@@ -248,6 +251,12 @@ is `T - ((T - 1) mod 43200)`. At 43,200 the node still protects heights
 settlement. Governance holds come from the verified pruning snapshot.
 A proposal closed later can extend retention conservatively. An opening
 after that checkpoint is already in the protected suffix.
+
+The successor must additionally protect the earliest evidence needed
+for an open provider challenge, an unfinished protection cycle, a pending
+redistribution or an unsettled payment. These obligations can cross
+validator epoch boundaries. No change to the validator settlement floor
+can release that evidence early.
 
 The candidate bound is exclusive. Zero means keep everything. A candidate
 of 9 covers at most blocks 1–8, subject to archival checks. Genesis is
@@ -278,8 +287,8 @@ The experiment observes response heights locally. V1 cannot establish
 finalized proof inclusion, escrowed bonds or operator independence from
 these observations. Its result is a measurement with no path to the
 pruning journal, policy publication, rewards or physical deletion.
-Provider settlement and recovery require the separate on-chain tests in
-6.9 and 9B.4.
+Provider proof and recovery checks require the separate on-chain tests
+in 6.9 and 9B.4. Payment qualification follows 6.11.
 
 ### Snapshot removal and recovery
 
@@ -370,13 +379,18 @@ Its narrower guarantee is:
 
 ### Providers and assignment
 
-A provider registers a signed intent: Ed25519 key (its only identity, no
-personal data), an **operator id** (the economic identity posting the bond),
-a bond and a declared capacity. Bond bounds slots:
+Bonded archival custody is an optional responsibility. The basic
+[protection role](../overview/proof-of-protection.md) admits participants
+with zero NODO and any hardware capable of the assigned work. It requires
+no archival bond, validator stake or full local archive.
+
+An archive provider registers a signed intent with an Ed25519 key, an
+**operator ID** identifying the party posting the bond, a bond amount
+and a declared capacity. The bond limits the number of custody slots via
 `slots <= bond / archiveMinBondPerSlotRawUnits`. Registrations become active
-after `archiveProviderActivationDelayBlocks`; the assignment key is
-`H(providerId, hash of the block finalized at activation)`, unknown at
-registration time, so keys cannot be ground to land on a chosen segment.
+after `archiveProviderActivationDelayBlocks`. The assignment key uses
+`H(providerId, hash of the block finalized at activation)`. This delays
+knowledge of the assignment until after registration.
 
 The network assigns `archiveReplicationTarget` slots per sealed segment by
 rendezvous hashing over active providers, respecting capacity and bond, and
@@ -384,9 +398,9 @@ never giving two slots of one segment to the same provider **or operator**.
 Rendezvous hashing keeps assignments stable as providers join or leave.
 
 The current reference registry does not escrow the claimed bond or bind the
-claimed operator id to canonical economic state. These anti-Sybil rules only
-become enforceable after the on-chain activation in roadmap 6.9; the reference
-registry must not be used to authorize rewards or pruning today.
+claimed operator ID to canonical economic state. Roadmap 6.9 requires
+both checks during execution and independent replay. The reference
+registry cannot authorize rewards or pruning.
 
 ### Challenges and proofs
 
@@ -430,7 +444,7 @@ each piece against the segment root.
 | Outcome | Meaning | Consequence |
 | --- | --- | --- |
 | `PASSED` | Valid proof within the window | Counts toward availability |
-| `MISSED` | No valid proof by the deadline | Lowers availability and reward. **Never evidence.** |
+| `MISSED` | No valid proof by the deadline | Lowers availability. Earns no credit and supplies no evidence of fraud. |
 | `FRAUD` | The provider **signed** an invalid answer to its own valid challenge | Verifiable `ArchivalFaultEvidence`; immediate removal; the only basis for a bond penalty (`archiveFraudPenaltyBasisPoints`) |
 
 Availability is `passed / issued` per slot and epoch. An epoch with
@@ -453,59 +467,49 @@ hard-coded.
 
 ### Rewards
 
-Archival rewards are part of the Epoch Protection Budget, bounded by
-`EpochEmissionPolicy`:
+Roadmap 6.9 must derive each custody result from a finalized assignment,
+challenge, response and actual inclusion height. A valid spot-check proves
+one timely response. It cannot by itself establish an hour of coverage.
+The successor must specify which intervals each proof covers and how to
+verify continuous service before archival work can earn credit. An
+epoch availability score cannot fill gaps between samples.
 
-```text
-Epoch Protection Budget (= epoch emission cap)
-  Consensus      remainder, at least 60%
-  Availability   0 until a verifiable metric exists
-  Data protection 0 until challenge settlement exists
-  Archival       archiveRewardShareBasisPoints (protocol cap 30%)
-```
+Roadmap 6.11 applies the [cooperative protection rules](adr-0018-cooperative-protection.md)
+once per accepted contribution. The interval budget and useful work
+target apply under the global issuance cap. There is no second archival
+payment at the end of a custody epoch. Each participant must complete
+successive individual cycles of 3,600 seconds of verified coverage in
+finalized protocol time. Closing a partial cycle leaves earlier completed
+cycles intact. Credit the basic share after that hour's evidence closes.
+Settle the supplement when all overlapping cycles for the affected
+interval are decided. Redistribute the partial
+cycle's share in proportion to the eligible work in that same interval.
+If nobody qualifies, leave the amount unissued. An incomplete cycle alone
+does not justify a bond penalty or cancel a custody obligation.
 
-```text
-weight(slot) = bytes(segment) x scarcity(proven replicas)
-               x availability(passed/issued) x reliability
-target       = sum(bytes) x replicationTarget          (all multipliers 1.0)
-reward       = archivalBudget x weight / max(target, sum(weights))
-```
-
-Below the target, every weighted byte earns the same rate, so a provider's
-reward does not shrink when others join; scarce segments pay more per byte
-(scarcity tiers: 1.0x at the target, rising as proven replicas fall, at most
-5.0x). Above the target the budget is shared pro rata. A slot with no passed
-challenge, availability under the floor or fraud earns nothing. The sum of
-rewards never exceeds the budget and the remainder is **not minted**.
-Arithmetic is integer-only and deterministic; `ArchivalRewardSchedule::audit`
-recomputes a settlement for the supply audit. **No reward without measurable
-protection work.**
+The [archival reward calculator](../../src/economics/ArchivalRewardSchedule.cpp)
+is a reference experiment. Its audit repeats the calculation on supplied
+epoch tallies. It cannot authenticate their origin, establish coverage
+or authorize payment. Preserve its parameters for historical identifiers
+and tests. Use finalized evidence for the successor's native accounting.
 
 ### Sybil resistance
 
-Ten thousand identities do not earn ten thousand rewards:
-
-- slots need bond, so extra identities need extra capital and earn nothing
-  per unit of capital;
-- assignment is by the network, not the provider, and an operator never
-  holds two replicas of one segment;
-- replication and scarcity count proven distinct operators;
-- an attacker with a fraction `α` of bonded capacity fills all `R` slots of
-  a segment with probability about `α^R`, and even then the segment still
-  has its one real copy.
-
-Economically independent operators that collude, and one machine answering
-for several independent operators, are not detectable by this protocol;
-replica encoding is the long-term answer. Operators are never asked for
-real-world identity; an optional coarse network-diversity signal must stay
-privacy preserving.
+Require a bond for each custody slot and enforce one assignment per
+operator per segment. Count only operators with qualifying proofs.
+Distinct keys alone cannot establish independent operators or physical
+replicas. The successor must test shared infrastructure, collusion and
+attempts to submit the same work through several identities before
+relying on operator diversity. Registration requires no real-world
+identity. Any network diversity signal must preserve operator privacy.
+Reward qualification gives no permission to prune a body.
 
 ### Serving data
 
-Serving snapshots, ranges and recovery help is valuable but not provable
-yet: a served byte cannot be distinguished from a fabricated claim without
-the receiver's cooperation. It earns nothing in this version
-(`SERVE_HISTORICAL_BLOCK` maps to the unbudgeted availability pillar).
+The development profile pays nothing for reported transfers of snapshots,
+ranges or recovery data. Any successor service task needs independently
+verifiable delivery and a distinct work identity. Reusing a custody
+response as a second claim for serving those bytes is prohibited.
 
 ## Wire messages
 
@@ -605,6 +609,9 @@ parameters. Node-local retention settings and codec limits are separate.
 | `archiveRewardShareBasisPoints` | 1000 | 1000 | 1000 |
 | `archiveMinAvailabilityBasisPoints` | 8000 | 8000 | 9000 |
 
+The reference `archiveRewardShareBasisPoints` value is committed in
+`historyParametersId`. It grants no budget in the successor profile.
+
 Mainnet has no profile until Phase 10 locks it.
 
 ## Threats and mitigations
@@ -632,22 +639,23 @@ peer retrieval, archival bonds and bounded storage that remain open.
 | Duplicated proof | Replay guard; duplicates change nothing |
 | Malformed segment | Strict commitment codec; geometry must match parameters |
 | Sybil providers | Bond per slot, operator diversity, proven-operator replication |
-| Under-replication | Network assignment, scarcity multipliers, critical-segment pruning floor |
-| Withholding | Missed challenges lower score and reward and eventually remove; never slashed without evidence |
+| Under-replication | Network assignment, distinct verified operators, critical-segment pruning floor |
+| Withholding | Missed challenges lower the availability score and can lead to removal. Only proven fraud can justify a bond penalty. |
 
 ## Consequences and gates
 
 The BFT consensus and its quorum certificates remain the only source of
 finality. Proof of Archival protects history and never votes. Roadmap
 3.17 gates body deletion on bounded recovery, settlement and availability
-proofs. On-chain archival transactions, reward minting and supply accounting
-need a protocol upgrade because the V1 registry of ADR 0011 is closed
-(6.9). Live P2P history messages (5.9), weak-subjectivity checkpoint
+proofs. On-chain archival transactions (6.9) and cooperative rewards
+(6.11) need a protocol upgrade because the V1 registry of ADR 0011 is closed.
+Live P2P history messages (5.9), weak-subjectivity checkpoint
 distribution and authenticated validator-set transitions (5.3, 5.6)
 remain open.
 
-Use an isolated native-only successor to qualify the 6.9 rules without
-changing V1. Rehearse governed activation in 7.1 on that test network.
+Use an isolated native-only successor to qualify 6.9 custody and recovery
+and 6.11 cooperative settlement without changing V1. Rehearse governed
+activation in 7.1 on that test network.
 Under [ADR 0017](adr-0017-programmable-l1.md), programmable V2 must qualify
 the same native checks again with executable history, code availability,
 storage changes, receipts and logs covered by the retention and recovery

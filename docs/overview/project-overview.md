@@ -23,6 +23,13 @@ The [roadmap](../roadmap.md) requires programmable V2 for commercial launch.
 Independent operators must test V2 on a public testnet and external auditors
 must review it before the project can approve a fresh mainnet genesis.
 
+The planned [Proof of Protection](proof-of-protection.md) lets a participant
+with a new wallet contribute useful work from a home computer or specialized
+equipment. Users control resource limits. Each complete hour qualifies
+separately for a share of a bounded budget. BFT validators retain finality
+authority. The [successor design](../spec/adr-0018-cooperative-protection.md)
+still needs a verified CPU-only task and an independently audited payment path.
+
 ## What Nodo is not yet
 
 Nodo is not yet:
@@ -45,6 +52,7 @@ Nodo is built around the following goals:
 | Auditable economics | New coins, rewards, burns, fees, penalties, and treasury movements must leave canonical records. |
 | Evidence-backed governance | Governance decisions must be reproduced from proposal, vote, tally, decision, and execution records. |
 | Accountable validators | Validator rewards and penalties must be tied to deterministic records. |
+| Cooperative protection | Reproduce each eligible hour and each redistribution from shared evidence without requiring an initial balance. |
 | Safe network evolution | Localnet, testnet, and mainnet must differ by configuration and safety policy, not hidden protocol shortcuts. |
 
 ## The central rule

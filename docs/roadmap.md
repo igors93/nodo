@@ -14,6 +14,16 @@ programmable V2 for commercial launch on Nodo's own Layer 1.
 EVM is the preferred candidate pending evaluation. This planning decision
 opens no implementation phase and clears no safety gate.
 
+**Cooperative protection.** [ADR 0018](spec/adr-0018-cooperative-protection.md)
+defines open participation and payment by complete individual hours.
+The [participant guide](overview/proof-of-protection.md) explains what
+8 hours and 59 minutes earns. The new requirements are open. Items
+1.18, 2.14, 3.21 and 5.11 prepare the isolated successor. Items 6.4,
+6.9 and 6.11 implement and audit the economic rules. Items 7.1 and 8.8
+cover migration and the client. Repeat qualification in 9A–10. Preserve
+completed V1 work and historical replay. No V1 wire or reward change is
+implicit in these additions.
+
 ## How this roadmap works
 
 - **Phases are strictly sequential.** Follow 0 through 9, then 9A, 9B, 9C, 9D and 10. Start a phase only after every earlier item and exit gate passes. Dependencies within a phase determine execution order. Reopen earlier gates for regressions.
@@ -36,7 +46,7 @@ opens no implementation phase and clears no safety gate.
 | 3 | State, execution and storage engine | Consensus validates and commits through this layer; today it costs O(chain length) per block. | Blocked by 2 |
 | 4 | Consensus safety and liveness | The BFT protocol runs on top of state and storage and must be proven safe and live. | Blocked by 3 |
 | 5 | Networking, sync and light clients | Sync and light clients must be anchored to the finality evidence produced in Phase 4. | Blocked by 4 |
-| 6 | Economics and validator accountability | Incentives depend on correct consensus, time, and stake rules. | Blocked by 5 |
+| 6 | Economics, protection and validator accountability | Verifiable work needs finality, authenticated time and a bounded supply. | Blocked by 5 |
 | 7 | Governance, treasury and protocol upgrades | Governance changes parameters and rules that Phases 1–6 define. | Blocked by 6 |
 | 8 | Keys, custody, RPC and node operations | Operators need a stable protocol before custody and runbooks can be finalized. | Blocked by 7 |
 | 9 | V1 public testnet and external audits | Qualify native safety, stability, economics, recovery and scale. | Blocked by 8 |
@@ -469,7 +479,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   missing, duplicate, subquorum and wrong-set QCs, boundary resets and set
   transitions.
   This closes the Phase 1 **decision**. Item 2.1 verifies V1 state and
-  records. Live consensus (4.8), sync proofs (5.3) and suspension/reward
+  records. Live consensus (4.8), sync proofs (5.3) and suspension/score
   execution (6.3–6.4) remain mandatory before activation.
 
 - [x] **1.15 · High · Model checks do not establish the claimed progress property.**
@@ -539,6 +549,17 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
   No V1 message requests a snapshot page yet. 5.3 must add that request
   within the closed message registry or through a new version.
+
+- [ ] **1.18 · Critical · Review the cooperative protection rules.**
+  Turn [ADR 0018](spec/adr-0018-cooperative-protection.md) into a testable
+  successor specification. Freeze individual 3,600-second cycles, service
+  coverage, slice origin and length, proof cutoffs, deadline equality,
+  dispute resolution, work weights, targets, budget partition, rounding
+  and settlement bounds. Specify a zero-balance CPU path with no stake or
+  prepaid fee. Publish independent worked vectors for incomplete hours,
+  staggered starts, departures, time jumps and policy changes. Review
+  how much work a proof actually establishes and how to avoid rewarding
+  duplicate demand. Depends on 1.7–1.12 and 1.17. Keep V1 closed.
 
 **Exit gate:**
 - Specification v1 is published under `docs/spec/` with test vectors.
@@ -803,6 +824,16 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
   Queue selection and expiry remain in 4.9, reproposals in 4.1 and blocking
   writes in 5.1. Depends on 1.16, 2.1 and 2.8.
+
+- [ ] **2.14 · Critical · Authenticate protection evidence.**
+  Specify and test separate successor codecs and signing domains for
+  enrollment, session start and stop, assignments, challenges, responses,
+  coverage proofs, finalized outcomes, interval summaries and credits.
+  Bind the chain, rule hash, anchor, task, beneficiary, key, session,
+  cycle and slice. Define canonical deduplication across workers, relays
+  and task types. Reject stale, oversized, replayed or ambiguous records
+  before counting them. Require independent positive and negative vectors,
+  decoder limits and fuzzing. Depends on 1.18 and 2.1–2.13.
 
 **Exit gate:**
 - Publish a per-version matrix linking every signed object to its producer, verifier, negative vectors and durable consumers. Keep development and V1 fixtures separate.
@@ -1233,7 +1264,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   V1 keeps every local body and reports zero authorized deletions. Preserve
   this restriction until the protocol can prove operator independence,
   assignments, sufficient finalized replicas and retrieval under failure.
-  Provider settlement belongs to 6.9 and recovery drills to 9B.4.
+  Provider proofs belong to 6.9, cooperative settlement to 6.11 and
+  recovery drills to 9B.4. A paid hour grants no deletion authority.
   Network acquisition of authenticated snapshots remains in 5.3.
 
 - [x] **3.18 · Critical · Require authenticated monetary lots at every transition.**
@@ -1353,6 +1385,20 @@ phase gate. Each unresolved contradiction below blocks that gate.
     waits for independent link and snapshot checks. [Batch tests](../tests/node/history/RetainedHistoryTests.cpp)
     cover capacity limits, restart, cursor corruption and replay parity.
 
+- [ ] **3.21 · Critical · Persist pending protection and settlement state.**
+  Build isolated successor storage and synthetic transition fixtures
+  under 2.14. Commit accepted work, coverage, open cycles, budget sources,
+  eligible totals, deadlines, pending redistributions, fractional credits,
+  paid identities and settlement cursors. Include outstanding obligations
+  in the checkpoint and retention rules. Publish receipts, supply, lots,
+  indexes and the manifest atomically. Inject interruptions at every
+  write, rename and retirement. Compare genesis replay, checkpoint plus
+  suffix, batch import and restart mid-hour and between credits. Bound
+  memory, proof size, per-block writes and reclamation without scanning
+  all participants. Preserve the 3.6 and 3.14 signing barriers. Depends
+  on 3.4–3.6, 3.8–3.12, 3.15–3.16, 3.18–3.20 and local 3.17 recovery.
+  Actual issuance and provider integration remain in Phase 6.
+
 **Exit gate:**
 - A benchmark with 1M blocks and 1M accounts shows flat commit time and memory as the chain grows.
 - Crash-injection tests (kill at every write point) always reload to a consistent state.
@@ -1458,6 +1504,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
 - [ ] **4.15 · Critical · Ordinary heights stop when there are no transactions.**
   `src/node/NodeOrchestrator.cpp:1348–1359` requires one transaction unless evidence is pending. `src/node/consensus/BlockProductionPhase.cpp:80–104` permits protocol-only production for settlement or evidence. Ordinary idle heights cannot advance toward unbonding, epoch or upgrade deadlines. `tests/node/DistributedFinalizationTests.cpp:54–60` supplies traffic.
   Authorize deterministic system-only blocks at the agreed cadence, with full roots, fees, QC and recovery. Test idle TCP validators across an epoch, one restart, a maturing position and return of transactions. Depends on 1.7–1.8, 3.12 and 4.6. Blocks 6.2–6.3 and 7.1.
+  Provide the finalized clock and bounded system work required by 6.11.
+  Test stalls and clock jumps. A height advance alone proves no service.
 
 **Exit gate:**
 - The formal model (1.15) matches the implemented rules.
@@ -1527,6 +1575,16 @@ phase gate. Each unresolved contradiction below blocks that gate.
   `src/node/LightClientService.cpp:200–230` combines a tip account view with a finalized header. `src/node/LightClientProtocol.cpp:178–198` verifies the provided leaf hash against the provided account root. It neither derives that hash from the returned balance and nonce nor proves the account root under the header's protocol state root. The JSON flag also does not establish finality. Transaction inclusion at lines 239–281 checks more fields but still needs separate trust verification.
   Return canonical account bytes and a domain proof at one pinned finalized height. Independently derive the leaf, verify both paths and verify the header against the client's trust anchor. Distinguish inclusion, absence and finality in the API. Extend `LightClientProtocolTests` with altered balances, nonces, addresses, roots, heights and mismatched QCs. Depends on 2.4–2.5, 3.19 and 5.6. Required by 8.7.
 
+- [ ] **5.11 · High · Deliver work and verifiable results to ordinary devices.**
+  Implement negotiated successor messages for discovery, assignments,
+  proof submission, expiry and receipt retrieval. Support a small CPU
+  client with no local archive or funds. Verify finality and membership
+  from a trusted anchor. Provide bounded retry, deduplication, backpressure
+  and fair admission under churn and identity splitting. Test delayed
+  delivery, reconnect, missing data, offline credits and simultaneous
+  block sync. Reserve consensus bandwidth and verification time. Reject
+  these messages on V1. Depends on 2.14, 3.21, 4.8, 5.1–5.3 and 5.5–5.10.
+
 **Exit gate:**
 - The adversarial suite passes.
 - A 100-node emulated network with latency and loss keeps finalizing.
@@ -1535,9 +1593,12 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 ---
 
-## Phase 6 — Economics and validator accountability
+## Phase 6 — Economics, protection and validator accountability
 
-**Goal:** monetary and incentive rules whose parameters live in genesis, whose time base is correct, and which survive adversarial analysis. This is the Proof-of-Protection layer.
+**Goal.** Bind monetary limits and incentives to historical policy and
+finalized time. Qualify [cooperative protection](spec/adr-0018-cooperative-protection.md)
+on a separate noncommercial successor network. V1 retains its own
+treasury issuance and validator accountability rules.
 
 - [ ] **6.1 · Critical · The development monetary policy runs on every network.**
   Block validation (`RuntimeMonetaryValidation`), `ChainAuditor` and the CLI all build `economics::MonetaryPolicy::localnetDefault(…)` whatever the network. `EpochRewardSettlementService` uses `EpochEmissionPolicy::developmentDefaultPolicy()` for every network.
@@ -1551,13 +1612,25 @@ phase gate. Each unresolved contradiction below blocks that gate.
   The development withdrawal and evidence windows in 1.5 are height/time checks. `src/node/ProtocolTransactionDomainExecutor.cpp:223–233,426,539–553` unjails a validator and later synchronizes penalty state. `src/consensus/ValidatorPenaltyApplication.cpp:659–665` treats any historical jailing decision as current, including a slash. This can restore the restriction after a legitimate release. `tests/node/ProtocolTransactionDomainExecutorTests.cpp:284–309` does not exercise this entire history.
   Use authenticated BFT deadlines and distinguish reversible inactivity, expiring penalties, permanent tombstones and retained liability through rotation. Test real penalty, expiry, unjail, boundary reactivation, withdrawal, replay and reload. Include ADR 0013 participation accounting and churn limits. Depends on 3.18, 4.8–4.9 and 4.15.
 
-- [ ] **6.4 · High · "Measurable protection work" is undefined.**
-  *Fix:* define work metrics that a validator cannot generate by itself (votes included in QCs, finalized proposals, accepted evidence), use the authenticated 1.14 QC-participation counters, make the validator score a deterministic function of on-chain records, and cap rewards per epoch.
-  V1 issuance goes to the treasury as specified. Qualify any automatic
-  reward rule only in the separately versioned native experiment in 6.9.
+- [ ] **6.4 · Critical · Prove useful service independently of validator status.**
+  Rebuild validator scores from 1.14 participation under the original
+  rules. For cooperative protection implement the 1.18 task registry
+  and verifiers on the isolated successor. Qualify at least one useful
+  CPU-only task on a modest machine without an archive. Document what
+  the proof establishes, benchmark creation and verification and publish
+  independent vectors. Exercise audit, repair, availability and retrieval
+  separately. Unproven task types earn zero. Reject votes, stake,
+  self-reported utilization and copied outputs as work claims.
+  Depends on 2.14, 3.21, 4.8, 4.15 and 5.11.
 
 - [ ] **6.5 · High · No economic simulation or abuse analysis.**
   *Fix:* agent-based simulation of rewards, fees, slashing, stake splitting, cartel and censorship incentives, and treasury drain; publish the rationale for every parameter.
+  Include protection demand below and above target, proof costs, hardware
+  concentration, deliberate exits, related accounts collecting forfeitures,
+  deadline censorship and fractional rounding. Quantify how incomplete
+  work affects the pool. Require mitigation and independent review before
+  enabling any rule that benefits manufactured demand, account splitting
+  or strategic early exits. Use 6.11 results for the final report.
 
 - [ ] **6.6 · Medium · Reconcile inflation policy consumers.**
   `include/node/MonetaryFirewall.hpp:14–15` now aliases the economics constant. The remaining risk is inconsistent policy selection across `src/node/ControlledIssuance.cpp`, `src/node/MonetaryFirewall.cpp` and `src/economics/MonetaryPolicy.cpp`. Require all consumers to derive the same historical schedule and demonstrate agreement on the first and last block of each issuance range. Depends on 6.1–6.2.
@@ -1567,21 +1640,23 @@ phase gate. Each unresolved contradiction below blocks that gate.
   *Fix:* measure proof and state growth, and define consolidation or compaction rules.
 
 - [ ] **6.8 · Medium · Testnet parameters are not locked.**
-  *Fix:* lock supply, epoch length, inflation cap, reward cap, fee policy, minimum stake, unbonding, penalty sizes and treasury limits (the list in [economics overview](economics/economics-overview.md)).
+  Freeze supply, epoch length, inflation cap, reward cap, fee policy,
+  minimum validator stake, unbonding, penalties and treasury limits.
+  Lock successor protection parameters and proof budgets separately.
 
-- [ ] **6.9 · Critical · Proof-of-Archival rewards are not part of canonical execution.**
-  [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) implements reference provider, challenge, proof, score, replication and capped reward calculations. Registrations, bonds, assignments, challenges and proof outcomes are not finalized transactions or committed protocol state; the runtime neither mints archival rewards nor accounts for them in supply audits. The current reward calculator accepts caller-provided tallies and must never be invoked for minting without replaying finalized evidence.
-  *Fix:* specify and implement the complete native transition on an isolated
-  successor devnet with its own genesis, rule hash and test assets. Derive
-  each challenge from a finalized seed and authenticated assignment. Use
-  actual finalized inclusion heights to prevent backdating. Commit registry,
-  bonds, assignments, outcomes and closed-epoch summaries. Derive rewards
-  only from that replayed ledger, with one economic operator per segment, a
-  bounded allocation and supply audits. Test replay, Sybil splitting, forged
-  or missing proofs, duplicate settlement, cap exhaustion and restart.
-  Require independent block replay including actual settlement before exiting
-  Phase 6. V1 has no such transactions or payouts. Governed activation on a
-  separate rehearsal chain requires 7.1. Repeat integration under 9B.4.
+- [ ] **6.9 · Critical · Finalize custody evidence for cooperative protection.**
+  Implement [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md)
+  on the isolated successor with its own genesis, rule hash and test assets.
+  Commit provider registration, escrowed bonds, distinct operators,
+  assignments, challenges from finalized seeds, actual inclusion heights,
+  outcomes and recovery evidence. Reject duplicate operators per segment,
+  replay, backdating and false or missing proofs. Independently test
+  retrieval after failures. A bond applies only to custody. Its duties
+  can outlast a session. Convert verified service to 6.11 units once.
+  A spot check or an epoch score cannot fill an hour. Eliminate the
+  proposed separate archival payout. Keep pruning blocked without the
+  independent 3.17 guarantees. Depends on 5.3, 5.9 and 6.4. Governed
+  rehearsal requires 7.1. Repeat integration under 9B.4.
 
 - [ ] **6.10 · Critical · Independently audit effective slashing burns.**
   Item 3.16 caps each debit at the remaining principal, records the actual
@@ -1590,10 +1665,88 @@ phase gate. Each unresolved contradiction below blocks that gate.
   to every receipt and lot at each height under the complete ledger.
   Test saturated penalties, repeated evidence, partial lots, rotation, reload and peer import. Depends on 3.16, 3.18, 4.14 and 6.3. Blocks the Phase 6 supply gate.
 
+- [ ] **6.11 · Critical · Settle cooperative protection by complete individual hours.**
+  Implement [ADR 0018](spec/adr-0018-cooperative-protection.md) under a
+  separate native successor profile with test assets. Depends on 1.18,
+  2.14, 3.21, 4.8, 4.15, 5.11, 6.1–6.4 and 6.6. Include 6.9 for custody.
+  No legacy grant, fee split, archival calculator or VM event can authorize
+  a protection payment.
+
+  - [ ] **6.11.1 · Admit a new participant with zero NODO.** Authenticate
+    the payout key and session without an existing account, stake, bond,
+    prepaid fee or paid claim. Meter this narrow protocol path, cap
+    outstanding work and expire reservations. Create the first funded
+    account from a verified credit. Preserve ordinary fee and balance
+    checks in `TransactionAdmissionValidator`, `TransactionExecutionRouter`
+    and `StateTransitionPreview`.
+  - [ ] **6.11.2 · Schedule useful work and verify unique results.**
+    Assign tasks from internal demand without external buyers. Normalize
+    accepted work under historical weights. Deduplicate retries, replicas
+    and multiple devices submitting the same assignment. Ensure parallel
+    work increases weight without accelerating the clock or allowing a
+    beneficiary to collect its own forfeiture. Test a home CPU,
+    accelerators, professional hardware, changing resource limits within
+    an hour and an empty queue. The hardware label, configured percentage,
+    local clock and number of keys never determine pay.
+  - [ ] **6.11.3 · Close each hour independently.** Use finalized BFT
+    time from the acknowledged start and verifiable coverage for every
+    slice. Test 0, 3,599, 3,600, 3,601, 7,199 and 7,200 seconds. At 8h59
+    pay eight hours and forfeit all 59 remaining minutes. Test offset
+    starts, stops, reconnects, chain halts, exact proof deadlines, late
+    receipts, epoch crossings and restarts. Prohibit joining incomplete
+    sessions or invalidating an earlier complete hour on exit.
+  - [ ] **6.11.4 · Partition a single authorized budget.** Commit slice
+    budgets, work targets and per-task weights before assignment. Test
+    a lone contributor below, at and above target, then equal and unequal
+    participants up to one million. Preserve monetary ceilings, full
+    fee burns and separately authorized obligations. Never reuse a budget
+    across epochs, task classes or policy versions.
+  - [ ] **6.11.5 · Credit the completed hour and redistribute the remainder.**
+    Close timely proofs before basic credit. Compute the supplement
+    from qualified weights for each original slice after overlapping
+    cycles resolve. Exclude later arrivals. Leave unsupported and
+    recipientless amounts unissued. Repeat the 40/25/15/10/10 example
+    in the [guide](overview/proof-of-protection.md) and staggered sessions
+    with disjoint eligible sets. Test everyone leaving, 59 minutes alone,
+    last-slice exits, offline receipt and a beneficiary returning hours
+    later. Reconcile fractional balances and rounding.
+  - [ ] **6.11.6 · Retire conflicting reward paths in the successor.**
+    Preserve codecs, hashes, fixtures and historical dispatch. Remove
+    these assumptions from new issuance and reject legacy authorizations
+    under the new rule hash.
+
+    | Existing path | Required change |
+    | --- | --- |
+    | [ProtectionWorkType](../src/economics/ProtectionWorkType.cpp) and [ArchivalRewardSchedule](../src/economics/ArchivalRewardSchedule.cpp) | Replace the consensus-only default, fixed 60% floor, zero compute share, ambiguous work labels and caller-provided tallies. Reject unknown kinds. Preserve old history parameter IDs. |
+    | [ProtectionTreasury](../src/node/ProtectionTreasury.cpp), [ProtectionRewards](../src/node/ProtectionRewards.cpp) and [RuntimeBlockPipeline](../src/node/RuntimeBlockPipeline.cpp) | Remove score-derived grants, fixed uptime and vote values, last-recipient rounding and grant-derived work from the new path. Accept only verified task evidence. |
+    | [EpochRewardSettlementService](../src/node/EpochRewardSettlementService.cpp), [EpochRewardDistributor](../src/economics/EpochRewardDistributor.cpp) and [EpochParticipation](../src/node/EpochParticipation.cpp) | Keep validator participation separate. Replace validator-only eligibility, address-order leftovers and epoch-only payout timing for protectors. |
+    | [RuntimeMonetaryValidation](../src/node/RuntimeMonetaryValidation.cpp), [MonetaryFirewall](../src/node/MonetaryFirewall.cpp), [ControlledIssuance](../src/node/ControlledIssuance.cpp) and [MonetaryLots](../src/node/MonetaryLots.cpp) | Replace the single epoch reward assumption with typed authorizations per source and beneficiary. Match every issue and lot once, including coincident epoch, custody and hourly events. |
+    | [BlockCapacity](../src/core/BlockCapacity.cpp) and [MonetaryArtifactValidator](../src/node/MonetaryArtifactValidator.cpp) | Remove validator-count sizing and first-authorization shortcuts for cooperative credits. Bound the entire batch and validate each source. |
+
+  - [ ] **6.11.7 · Settle bounded batches without user traffic.** Reserve
+    space for proofs and amortized credit batches under 3.10, 3.12 and
+    4.15. Integrate production, pre-sign checks, voting, finalization,
+    P2P sync, import and replay. Test worst-case synchronized deadlines,
+    stalled catch-up and one million active participants. Publish queue
+    limits, maximum credit delay, memory, disk, proof cost and remaining
+    user capacity. Avoid full participant scans and one transaction per
+    worker at the hour boundary.
+  - [ ] **6.11.8 · Independently audit and recover payments.** Rebuild
+    assignments, accepted work, forfeitures, both credit phases and
+    monetary supply from finalized evidence. Version artifact codecs,
+    `ChainAuditor` and snapshot verification. Compare independent integer
+    vectors, receipts, lot ownership, liquid supply, residuals and state
+    roots. Repeat 3.21 failures with real successor payments before and
+    after each credit, including repeated imports and coincident deadlines.
+    Reject duplicate, omitted, reordered and unauthorized payouts.
+
 **Exit gate:**
 - Economics specification v1 is published with the rationale for every parameter.
 - A simulation report is published.
 - The supply invariant (genesis + minted − burned − slashed) is checked on every devnet block.
+- An independent implementation reproduces 6.9 and 6.11 from finalized
+  evidence, including the zero-balance path and the 8h59 case. Publish
+  the economic review of forfeitures, admission fairness and concentration.
 - An external economic review is complete.
 
 ---
@@ -1612,7 +1765,10 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and a verified installation from 3.15 before executing the first
   new-rule block. Rehearse reproducible releases, deterministic migrations, rollback
   refusal and cancellation on a staged testnet before public V1 activation.
-  Use the fixed-function successor rules from 6.9 on a separate chain.
+  Use the native-only successor rules from 6.9 and 6.11 on a separate
+  chain. Migrate open cycles, budgets, proof deadlines, unpaid supplements,
+  fractional claims and paid IDs. Settle old assignments under the rules
+  that admitted them. Refuse retroactive weight or recipient changes.
   Test cancellation through `A-2`, rejection at `A-1`, exact successor
   commitments and refusal to sign at `A` without verified support.
   Preserve a distinct V1 network for the programmable upgrade in 9C.1.
@@ -1689,10 +1845,35 @@ phase gate. Each unresolved contradiction below blocks that gate.
 - [ ] **8.7 · Low · No client SDK.**
   *Fix:* a reference library that builds and signs transactions with the canonical encoding (2.1) and passes the published test vectors.
 
+- [ ] **8.8 · High · Deliver an opt-in protection client.** Depends on
+  5.11, 6.11 and 8.2–8.4. Qualify against the isolated successor first.
+  - [ ] Start from a fresh wallet with zero funds. Separate the work key
+    from spending and validator keys. Authenticate enrollment, beneficiary
+    changes, key recovery and revocation. Never expose signing keys to
+    task code. Provide explicit start, pause, resume and stop controls.
+  - [ ] Enforce user limits on CPU, GPU, RAM, disk and network in both
+    directions. Support CPU-only use, schedules, low-impact gaming and
+    idle profiles. Respect thermal limits and battery settings. Report
+    unsupported controls and decline incompatible work. Measure actual
+    use at 0%, 10% and 100% under foreground load. Publish tolerances,
+    supported devices and a conformance path for specialized hardware.
+  - [ ] Show confirmed session start, remaining time, coverage gaps,
+    accepted and rejected work, reasons, estimated share, completed
+    hours, redistribution and credited lots separately. Warn before
+    forfeiting a partial hour. Show no guaranteed rate during idle time.
+  - [ ] Add bounded, authenticated queries by beneficiary and cycle to
+    CLI, RPC and wallet. Prove outcomes against one finalized height.
+    Keep [validator status](../src/app/CommandLineInterfaceStake.cpp),
+    staking balances and archival reference parameters distinct from
+    protection credits. Test reconnection, delayed supplements, pruned
+    history, pagination, privacy and concurrent reads during settlement.
+
 **Exit gate:**
 - Test-network validators run only with remote signers.
 - Runbooks have been rehearsed in drills (key loss, node loss, halt recovery).
 - The release pipeline produces signed, reproducible builds.
+- A first-time user completes an hour without buying coins, then exits
+  a partial hour and independently verifies both outcomes on the successor.
 
 ---
 
@@ -1742,8 +1923,10 @@ and candidate models. None of them is an activated rule.
   semantics, fee distribution, dust, implicit value sinks, overflow and
   growth pricing. Model worst-case fragmentation and abuse. Prove
   conservation for all success,
-  failure and migration paths. Bind protection and archival budgets to
-  authenticated work. Prohibit contract authority over native privileges.
+  failure and migration paths. Bind the 6.11 budget, including eligible
+  custody work, to authenticated service. Freeze all ADR 0018 parameters,
+  proof windows and settlement bounds. Prohibit contract authority over
+  native privileges.
 - [ ] **9A.4 · High · Publish conformance and compatibility plans.** Depends
   on 9A.2–9A.3. Version the API and token matrix, wallet and explorer
   expectations, positive and negative vectors, attack corpus, supported
@@ -1780,8 +1963,11 @@ items require 9A and the build, sanitizer and provenance gates of 0.5,
   withdrawals and spoofed events. Reject double counting and unauthorized
   minting under every execution outcome.
 - [ ] **9B.4 · Critical · Integrate native protection.** Depends on 9B.3,
-  6.4, 6.9 and 7.2–7.5. Reproduce finalized evidence, penalties, governance,
-  treasury, issuance and archival settlement with VM load. Verify timely
+  6.4, 6.9, 6.11 and 7.2–7.5. Reproduce finalized evidence, penalties,
+  governance, treasury, issuance and cooperative credits with VM load.
+  Replay overlapping hours, forfeitures, offline supplements, custody
+  and epoch boundaries concurrently. Reject synthetic demand, contract
+  claims and duplicate archival payouts. Verify timely
   retrieval by distinct bonded operators, recoverability and bounded budgets
   for executable history. Document the limits of physical replica claims.
   Test proof withholding, fraudulent work, storage churn and starvation.
@@ -1816,6 +2002,8 @@ All items require 9B. Use noncommercial assets throughout.
   simulations, event indexes and SDKs with independent wallets and explorers.
   Verify finality and proof semantics. Bound expensive reads under load
   without stalling consensus. Keep signing and administration isolated.
+  Repeat 8.8 with independent clients, low-end CPUs and professional
+  devices. Verify resource ceilings and account histories across upgrades.
 - [ ] **9C.4 · Critical · Rehearse a fresh V2 genesis.** Depends on 9C.1–9C.3.
   Use production-equivalent rules and limits with distinct test identities.
   Reproduce the allocation, key ceremony, initial roots, first deployment,
@@ -1837,12 +2025,14 @@ release. All items require 9C. V1 results cannot substitute for these runs.
 
 - [ ] **9D.1 · Critical · Run an independent public V2 testnet.** Apply
   the operator, measurement and adversarial testing criteria of 9.1–9.6 to
-  a fresh V2 testnet with independent validators and archive providers.
+  a fresh V2 testnet with independent validators, protectors and archive providers.
   Require 90 consecutive days within the 9A budgets on unchanged candidate
   rules. Rehearse subsequent upgrades on a separate V2 network. Exercise
   sustained mixed load, worst-case gas and storage, churn, partitions,
   recovery, proof deadlines and adversarial contracts. Publish
-  raw time series, operator distribution and hardware profiles.
+  raw time series, operator distribution and hardware profiles. Measure
+  completed and abandoned cycles, credit latency, participation at low
+  resource limits, payout concentration, recovery and the supply audit.
 - [ ] **9D.2 · Critical · Audit the exact release.** Commission independent
   reviews of consensus, cryptography, P2P, VM and host, gas, monetary
   backing, token interfaces, native protection, governance, state and
@@ -1871,8 +2061,9 @@ security require renewed audits and a fresh 90-day qualification.
 - [ ] **10.1** Define and independently reproduce the mainnet profile from
   the qualified V2 rules, approved Phase 6 and 7 parameters and unique new
   network identities. Compare every difference from the audited candidate.
-  Verify initial supply, stake backing, treasury, gas, protection and archival
-  budgets. Return material changes to 9D.
+  Verify initial supply, stake backing, treasury, gas and the single
+  protection budget including archival service. Reconcile all sources
+  against the issuance ceiling. Return material changes to 9D.
 - [ ] **10.2** After 10.5 approval, conduct the independent mainnet genesis
   ceremony. Publish the signed document, hashes, initial commitments,
   validators, release artifacts and proofs. Verify deployment and calls are
@@ -1913,6 +2104,11 @@ These facilities exist in the development profile. The open integration and safe
 - Grouped CTest runners, Python diagnostics, fuzz corpus replay and CI definitions for Linux, macOS and Windows. Platform and sanitizer coverage differ (0.12).
 
 ## Non-goals until the mainnet gate
+
+Selling surplus protection services to other networks is a separate
+future proposal. It requires its own capacity, trust and payment review.
+No external customer, price feed or sales revenue is a prerequisite for
+internal assignments or payouts.
 
 Only the approved Phase 10 ceremony may establish the production network.
 Keep public use and real value disabled until its exit checks pass. Until
