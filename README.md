@@ -35,6 +35,13 @@ a tested, independently audited V2 with contract deployment and execution
 available from the first user block. [EVM compatibility](docs/architecture/programmable-l1.md#execution-profile-selection)
 is the preferred option pending evaluation.
 
+The [everyday payment plan](docs/overview/everyday-payments.md) connects
+direct account transfers, merchant checkout, bills and verifiable receipts.
+Optional trading applications belong to V2. [Privacy by default](docs/spec/adr-0022-privacy.md)
+keeps customer details and order records off chain. Native transfers,
+fees and monetary history remain publicly verifiable. The wallet and
+merchant tools are planned features.
+
 The planned [cooperative protection service](docs/overview/proof-of-protection.md)
 lets people start with zero NODO and choose how much of their equipment to
 use. [Protection tasks](docs/spec/adr-0019-protection-work.md) include
@@ -79,6 +86,8 @@ The [roadmap](docs/roadmap.md) tracks gaps between these design goals and curren
 | --- | --- |
 | No inflation without authorization. | Monetary expansion must be explicit and auditable. |
 | No balance without origin. | Account state must trace back to genesis, mint, transfer, reward, or slash history. |
+| Verify payment before delivery. | A merchant checks the exact finalized transfer and recipient credit independently. |
+| Minimize personal data. | Keep private order details, device settings and contacts outside consensus and public diagnostics. |
 | No treasury spend without policy validation. | Treasury execution must satisfy limits, timelocks, approval, balance, and epoch checks. |
 | No treasury approval without governance evidence. | Approvals must be reproduced from verified governance lifecycle records. |
 | No governance decision without verifiable vote evidence. | Votes, tally, and decision must rebuild deterministically. |
@@ -92,7 +101,7 @@ See [Proof of Protection](docs/overview/proof-of-protection.md) for the deeper m
 
 | Area | What the development node does |
 | --- | --- |
-| Accounts and blocks | Executes transactions and protocol records, commits state and receipt roots, persists finalized artifacts and replays history. Coin-lot checks are optional preview functionality. The live commitment omits a complete lot ledger. |
+| Accounts and blocks | Executes transactions and protocol records, commits state and receipt roots, persists finalized artifacts and replays history. The current profile requires a [coin-lot ledger](docs/economics/coin-lots.md) for transfers, rewards and burns. |
 | Consensus | Uses a frozen validator set, linear voting weight, PREVOTE and PRECOMMIT. Finality requires strictly more than two thirds of the weight in PRECOMMITs. Locks, vote admission, crash recovery and progress under faults still require work. |
 | Networking | Runs authenticated TCP peer sessions, gossip, sequential block sync and a local RPC service. Public deployment, snapshot installation and bounded history remain open. |
 | Economics | Meters block work, prices transactions from the parent and burns the entire offered fee. Includes development issuance, validator penalties, governance and treasury execution records. The supply, governance and penalty invariants have known gaps. |
@@ -173,8 +182,9 @@ The daemon ticks the orchestrator and consensus loop synchronously.
 The execution pipeline checks candidate transitions. The finalized block
 artifact includes the QC and finalization record. Reload and sync read those
 artifacts. Separate `sync/qc/<height>.qc` files may be written on gossip
-admission. They are optional. Individual file replacements and the finalization
-journal do not give a transaction across all files.
+admission. They are optional. The [finalization journal](docs/architecture/storage-and-reload.md#finalized-block-persistence)
+coordinates recovery of the committed state and indexes. Report and
+retention maintenance can resume after publication.
 
 Read the [architecture overview](docs/architecture/architecture-overview.md),
 [module map](docs/architecture/module-map.md) and
@@ -187,6 +197,8 @@ Start with [docs/README.md](docs/README.md).
 Key entry points:
 
 - [Project Overview](docs/overview/project-overview.md)
+- [Everyday use of NODO](docs/overview/everyday-payments.md)
+- [Privacy and public verification](docs/spec/adr-0022-privacy.md)
 - [Proof of Protection](docs/overview/proof-of-protection.md)
 - [Quick Start](docs/getting-started/quick-start.md)
 - [Build](docs/getting-started/build.md)
@@ -212,7 +224,7 @@ The roadmap orders every known problem, from the engineering base up to mainnet,
 | 5 | Networking, sync and light clients: asynchronous P2P I/O, standard transport handshake, QC-anchored state sync, header-only light clients. |
 | 6 | Economics and validator accountability: genesis-defined monetary policy, correct time base, stake windows, simulations. |
 | 7 | Governance, treasury and protocol upgrades. |
-| 8 | Keys, custody, RPC and node operations. |
+| 8 | Keys, self-custody wallet, payments, privacy, RPC and node operations. |
 | 9 | Fixed-function V1 public testnet, scalability and external audits. |
 | 9A–9B | V2 specification, engine selection, execution, state and monetary integrity. |
 | 9C–9D | V2 integration, migration, public testing and independent audits. |

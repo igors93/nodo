@@ -24,6 +24,23 @@ Compare heights and hashes before combining results from different requests.
 Storage, pruning, archive and stored-checkpoint queries can report an error
 during publication. Retry once the directory has a stable manifest.
 
+## Wallet and checkout limits
+
+These endpoints describe the development node. An RPC provider can see
+queried addresses and transaction IDs. The optional transaction argument
+to the current fee estimator is a signed envelope. Sending it discloses
+an already signed transaction. The [successor wallet](../spec/adr-0022-privacy.md#network-and-operational-defaults)
+must be able to estimate locally without exposing a signed payment before
+broadcast. Never send a private order, address book or recovery material
+to RPC.
+
+No current method certifies a merchant order. A successful submission,
+an inclusion response or a server's verification flag is insufficient.
+The [future verifier](../spec/adr-0021-everyday-payments.md#when-a-merchant-may-mark-an-order-paid)
+must bind the credit and receipt to authenticated finality. Treat local
+`NOT_FOUND`, `PRUNED`, `UNAVAILABLE`, errors and timeouts as inconclusive.
+Reconcile the original transaction and replacements before any new debit.
+
 ## Example
 
 ```json

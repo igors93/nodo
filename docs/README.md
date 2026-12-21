@@ -14,7 +14,7 @@ Nodo is unsuitable for production custody, public mainnet or real treasury value
 Start here if you are new to the project:
 
 1. [Project overview](overview/project-overview.md)
-2. [Proof of Protection](overview/proof-of-protection.md)
+2. [Everyday use of NODO](overview/everyday-payments.md) and [Proof of Protection](overview/proof-of-protection.md)
 3. [Current status](status.md)
 4. [Architecture overview](architecture/architecture-overview.md)
 5. [Protocol v1 design contract](spec/protocol-v1.md) and [protocol overview](protocol/protocol-overview.md)
@@ -26,6 +26,7 @@ Start here if you are new to the project:
 ### Overview
 
 - [Project overview](overview/project-overview.md)
+- [Everyday use, checkout and privacy](overview/everyday-payments.md)
 - [Proof of Protection](overview/proof-of-protection.md)
 - [Glossary](overview/glossary.md)
 
@@ -69,6 +70,8 @@ Start here if you are new to the project:
 - [Cooperative protection and complete hours](spec/adr-0018-cooperative-protection.md)
 - [Protection work, evidence and scheduling](spec/adr-0019-protection-work.md)
 - [Genesis allocation, creator lock and long-term funding](spec/adr-0020-genesis-and-monetary-policy.md)
+- [Native payments, merchant settlement and exchange](spec/adr-0021-everyday-payments.md)
+- [Privacy by default and public verification](spec/adr-0022-privacy.md)
 - [Protocol overview](protocol/protocol-overview.md)
 - [Consensus](protocol/consensus.md)
 - [Blocks and finalization](protocol/blocks-and-finalization.md)

@@ -33,6 +33,15 @@ a staged creator grant and a declining annual ceiling. Items 1.19, 2.15,
 in 9C.4 and require independent verification before Phase 10. No amount
 or release date constitutes a live payment or commercial authorization.
 
+**Everyday use and privacy.** [ADR 0021](spec/adr-0021-everyday-payments.md)
+selects native transfers, signed off-chain requests, verifiable receipts
+and a separate V2 application path for trading. [ADR 0022](spec/adr-0022-privacy.md)
+separates public settlement from private order and device data. Items
+1.20, 2.16, 5.12, 6.15, 8.10–8.12 and 9C.5 are open. Keep the existing
+V1 bytes, full fee burn, restricted principal and work eligibility rules.
+Test the [checkout flow](overview/everyday-payments.md) with valueless
+assets before any commercial use.
+
 ## How this roadmap works
 
 - **Phases are strictly sequential.** Follow 0 through 9, then 9A, 9B, 9C, 9D and 10. Start a phase only after every earlier item and exit gate passes. Dependencies within a phase determine execution order. Reopen earlier gates for regressions.
@@ -57,7 +66,7 @@ or release date constitutes a live payment or commercial authorization.
 | 5 | Networking, sync and light clients | Sync and light clients must be anchored to the finality evidence produced in Phase 4. | Blocked by 4 |
 | 6 | Economics, protection and validator accountability | Verifiable work needs finality, authenticated time and a bounded supply. | Blocked by 5 |
 | 7 | Governance, treasury and protocol upgrades | Governance changes parameters and rules that Phases 1–6 define. | Blocked by 6 |
-| 8 | Keys, custody, RPC and node operations | Operators need a stable protocol before custody and runbooks can be finalized. | Blocked by 7 |
+| 8 | Keys, wallets, payments, privacy, RPC and operations | Clients and operators need stable rules for signing, verification and recovery. | Blocked by 7 |
 | 9 | V1 public testnet and external audits | Qualify native safety, stability, economics, recovery and scale. | Blocked by 8 |
 | 9A | V2 profile and specification | Select the engine and freeze the security and compatibility contract. | Blocked by 9 |
 | 9B | V2 execution, state and economics | Prove deterministic execution and native invariants together. | Blocked by 9A |
@@ -583,6 +592,16 @@ phase gate. Each unresolved contradiction below blocks that gate.
   commitments before capacity runs out. Preserve prior claims and the
   historical V1 treasury schedule. Depends on 1.17–1.18.
 
+- [ ] **1.20 · High · Specify everyday use and privacy boundaries.**
+  Define the off-chain request, receipt, refund and order lifecycle under
+  [ADR 0021](spec/adr-0021-everyday-payments.md). Separate addresses,
+  chain identity and transaction rules by profile. Specify when a client
+  can prove a credit or must show an unresolved payment. Document public
+  fields, private stores, service disclosures, recovery and retention
+  under [ADR 0022](spec/adr-0022-privacy.md). Include remote queries,
+  merchant devices and customer, operator and worker data. Preserve
+  canonical evidence. No V1 extension. Depends on 1.17–1.19.
+
 **Exit gate:**
 - Specification v1 is published under `docs/spec/` with test vectors.
 - Decisions 1.2–1.15 are recorded as architecture decision records.
@@ -868,6 +887,16 @@ phase gate. Each unresolved contradiction below blocks that gate.
   test keys, aliasing, duplicate owners, malformed schedules, rounding
   overflow and extra allocations. Compare independent encoders and
   negative vectors. Depends on 1.19 and 2.14.
+
+- [ ] **2.16 · High · Publish interoperable request and receipt vectors.**
+  Freeze a bounded off-chain format and dedicated signing context. Match
+  QR, link and file decoders across two implementations. Bind issuer,
+  fresh ID, purpose, network, genesis, native recipient, exact raw amount,
+  opening anchor and last height. Reject ambiguous numbers, duplicates,
+  extra fields, unsafe links, changed keys, namespace confusion and
+  noncanonical encodings. Keep request signatures unusable as spending
+  authority. Include standalone payment evidence fixtures. Depends on
+  1.20, 2.1–2.5 and 2.12. Leave V1 registries unchanged.
 
 **Exit gate:**
 - Publish a per-version matrix linking every signed object to its producer, verifier, negative vectors and durable consumers. Keep development and V1 fixtures separate.
@@ -1633,6 +1662,17 @@ phase gate. Each unresolved contradiction below blocks that gate.
   block sync. Reserve consensus bandwidth and verification time. Reject
   these messages on V1. Depends on 2.14, 3.21, 4.8, 5.1–5.3 and 5.5–5.10.
 
+- [ ] **5.12 · Critical · Verify a native payment from finalized evidence.**
+  Extend the bounded light-client and local verification paths to bind
+  the actual signed transfer and its successful receipt to the same finalized
+  header and historical set. Prove the exact recipient effect, using verified
+  execution where required by the historical rules. Include independent
+  verification from a recent trusted checkpoint and authenticated archive
+  recovery. Reject mixed heights, incorrect positions, system record IDs,
+  unrelated credits and stale anchors. A partial lookup cannot prove
+  absence. Test pruned and unavailable history under concurrent finality.
+  Add no new V1 wire type. Depends on 2.16, 3.8–3.9, 5.3, 5.6 and 5.9–5.10.
+
 **Exit gate:**
 - The adversarial suite passes.
 - A 100-node emulated network with latency and loss keeps finalizing.
@@ -1884,6 +1924,17 @@ treasury issuance and validator accountability rules.
   reproduce 24,072,000 total NODO after a fully used first year without
   burns. Require independent reconstruction. Depends on 6.10–6.13.
 
+- [ ] **6.15 · High · Measure whether small balances are spendable.**
+  Price ordinary transfers, many small protection lots, first receipt by
+  a new account, consolidation, refunds and congestion with historical
+  rules. Measure the smallest practical payment, input limits, change,
+  fee relative to amount, time to a spendable reward and state growth
+  from fresh receiving addresses. Publish and review acceptable ranges
+  before wallet qualification. Exercise a payer with exactly enough
+  funds and one raw unit too little. No payment privilege, new issuance,
+  volume incentive, price oracle or change to fee burns. Depends on 3.12,
+  3.18, 6.5, 6.7 and 6.14.
+
 **Exit gate:**
 - Economics specification v1 is published with the rationale for every parameter.
 - A simulation report is published.
@@ -1974,7 +2025,9 @@ treasury issuance and validator accountability rules.
 
 ## Phase 8 — Keys, custody, RPC and node operations
 
-**Goal:** validators run without hot keys on disk, and operators can observe, upgrade and recover nodes.
+**Goal.** Keep validator signing separate, support verifiable payments
+without custody by the node, protect private client data and give operators
+the tools to observe, upgrade and recover nodes.
 
 - [ ] **8.1 · High · There is no remote signer.**
   `crypto::OutofProcessSigner` exists but is not wired into any command.
@@ -2042,12 +2095,45 @@ treasury issuance and validator accountability rules.
   at one authenticated height. Verify no recovery command can bypass a lock.
   Depends on 2.15, 6.14, 7.9 and 8.1–8.4.
 
+- [ ] **8.10 · High · Deliver a self-custody wallet and payment SDK.**
+  Implement 2.16 and 5.12 with test assets on the isolated successor.
+  Separate request, spending, work and operator keys. Verify backup,
+  address recovery and read-only operation. Support direct transfers,
+  signed requests, offline parsing, bill reminders and individually
+  approved payments. Show the exact recipient, net amount, spendable
+  lots, fees, debit and validity on the signer. Cover changed prices,
+  fee replacements, lost replies and recovery of pending attempts.
+  Prevent automatic resubmission as a new debit. Depends on 6.15,
+  8.2–8.3 and 8.7–8.9.
+
+- [ ] **8.11 · High · Deliver a merchant reference client.**
+  Reserve a fresh receiving account before issuing each request. Bind
+  requests to authenticated orders outside consensus. Verify exact
+  final credits independently. Make order and output matching durable
+  and unique across devices, retries and restored databases. Exercise
+  point-of-sale and online checkout, notifications, selective receipt
+  exports, duplicate fulfillment prevention and authorized refunds.
+  No spending keys in tills or read-only integrations. Include proof
+  failure and manual reconciliation. Depends on 8.10.
+
+- [ ] **8.12 · High · Enforce privacy defaults end to end.**
+  Apply ADR 0022 to the wallet, SDK, register, worker, explorers, RPC,
+  proxies, subscriptions, peer diagnostics, metrics, backups and support
+  exports. Verify local parsing, explicit provider choice, no silent
+  fallback or telemetry, encrypted local records and bounded retention.
+  Preserve signed evidence and journals. Run the [privacy trials](development/testing-strategy.md#payment-and-privacy-trials)
+  including opt-out, restoration, deletion and public reporting. Document
+  unavoidable linkage. Depends on 8.1–8.11.
+
 **Exit gate:**
 - Test-network validators run only with remote signers.
 - Runbooks have been rehearsed in drills (key loss, node loss, halt recovery).
 - The release pipeline produces signed, reproducible builds.
 - A first-time user completes an hour without buying coins, then exits
   a partial hour and independently verifies both outcomes on the successor.
+- Two clients reproduce a payment from earned funds and an independent
+  register verifies the exact credit. Publish the privacy test results
+  and prove a restored register cannot fulfill the order twice.
 
 ---
 
@@ -2068,7 +2154,12 @@ threat model, BFT review and activation gates to pass before public use.
 - [ ] **9.6** Measure throughput, block time, finality, sync time and hardware requirements on the public testnet. Predeclare limits for block validation, p95/p99 latency, state growth, checkpoint recovery and archive availability on minimum validator hardware. Include saturated blocks, validator churn and epoch boundaries.
 
 **Exit gate**
-- Publish the tested commit, network profile, genesis hash, operator distribution, raw results, unresolved findings and independent reproductions for 9.1–9.6. Exclude synthetic fixtures and local-only runs from public testnet measurements.
+- Publish the tested commit, network profile, genesis hash, operator
+  distribution, raw benchmark measurements, unresolved findings and
+  independent reproductions for 9.1–9.6. Use reviewed measurement fields
+  and dedicated test devices. Exclude private operator data, customer
+  records and unfiltered logs. Exclude synthetic fixtures and local-only
+  runs from public testnet measurements.
 - No Critical or High finding is open. Independent replay agrees on roots, supply, evidence and live obligations.
 - The V1 testnet met its SLOs for 90 consecutive days and the 9.2 public upgrade succeeded. No VM implementation starts before this gate.
 
@@ -2109,7 +2200,11 @@ and candidate models. None of them is an activated rule.
   on 9A.2–9A.3. Version the API and token matrix, wallet and explorer
   expectations, positive and negative vectors, attack corpus, supported
   platforms, independent oracle and audit scope. Pin every upstream fixture
-  and tool. Include both fresh genesis and V1 upgrade inputs.
+  and tool. Include both fresh genesis and V1 upgrade inputs. Define
+  payment and privacy acceptance criteria under 8.10–8.12. Separate
+  native and execution addresses, asset identities, backing, reverted
+  charges and receipt semantics. Set numerical checkout cost and latency
+  targets using 6.15 before V2 implementation.
 
 **Exit gate.** Independent protocol, economics and security reviewers approve
 a complete specification, threat model, conformance fixtures and numerical
@@ -2139,9 +2234,12 @@ items require 9A and the build, sanitizer and provenance gates of 0.5,
   priority charges and lot lineage with an independent supply auditor.
   Reject deposits or forced transfers involving restricted principal.
   Exercise fungible, non-fungible and multi-token contracts, malicious
-  callbacks, duplicate
-  withdrawals and spoofed events. Reject double counting and unauthorized
-  minting under every execution outcome.
+  callbacks, duplicate withdrawals and spoofed events. Reject double
+  counting and unauthorized minting under every execution outcome.
+  Use same-chain swaps and conditional escrow as test applications.
+  Verify exact input, minimum output, deadlines, approvals, refunds,
+  rollback and the gas charged on failure. A contract event cannot
+  satisfy a native payment request.
 - [ ] **9B.4 · Critical · Integrate native protection.** Depends on 9B.3,
   6.4, 6.9, 6.11–6.14, 7.2–7.5 and 7.9. Reproduce finalized evidence, penalties,
   governance, treasury, issuance and cooperative credits with VM load.
@@ -2195,10 +2293,19 @@ All items require 9B. Use noncommercial assets throughout.
   reserve vectors. A V1 upgrade must never pay a fresh creator grant.
   Reject wrong-network signatures, checkpoints and stores. Verify no test
   allocation or provisioned operator key is reused for commercial genesis.
+- [ ] **9C.5 · High · Qualify everyday payments and privacy on V2.**
+  Depends on 9C.3–9C.4 and 8.10–8.12. Repeat the [acceptance trials](development/testing-strategy.md#payment-and-privacy-trials)
+  on both qualified paths with independent wallets, read-only merchant
+  clients, a verified light client and full replay. Include loss of an
+  RPC provider, archive recovery, expired quotes, stalled finality,
+  order recovery and unauthorized disclosure checks. Verify native
+  payments work without using trading applications or price services.
+  Require separate review before distributing any optional application.
 
 **Exit gate.** Independent operators reproduce both paths from signed,
-reproducible releases. Publish the migration witness, recovery logs, client
-matrix, proofs, SBOM and release digests. Every tested crash recovers
+reproducible releases. Publish the migration witness, reviewed recovery
+reports, client matrix, proofs, SBOM and release digests. Keep original
+recovery evidence restricted for independent audit. Every tested crash recovers
 atomically. No rollback of finalized history or unresolved release blocker.
 
 ---
@@ -2214,14 +2321,19 @@ release. All items require 9C. V1 results cannot substitute for these runs.
   Require 90 consecutive days within the 9A budgets on unchanged candidate
   rules. Rehearse subsequent upgrades on a separate V2 network. Exercise
   sustained mixed load, worst-case gas and storage, churn, partitions,
-  recovery, proof deadlines and adversarial contracts. Publish
-  raw time series, operator distribution and hardware profiles. Measure
+  recovery, proof deadlines and adversarial contracts. Publish raw
+  benchmark time series from controlled devices, operator distribution
+  and grouped hardware profiles under ADR 0022. Preserve reproducibility
+  without exporting personal data or mapping connections to accounts.
+  Measure verified checkout cost, latency and unresolved payments under
+  load against the 9A.4 targets. Also measure
   completed and abandoned cycles, credit latency, participation at low
   resource limits, payout concentration, recovery and the supply audit.
 - [ ] **9D.2 · Critical · Audit the exact release.** Commission independent
   reviews of consensus, cryptography, P2P, VM and host, gas, monetary
   backing, token interfaces, native protection, governance, state and
-  migrations, RPC, custody and supply chain. Run continuous fuzzing and a
+  migrations, RPC, custody, wallets, settlement verification, privacy
+  and supply chain. Run continuous fuzzing and a
   public bounty. Publish reports, fixes, independent retests and residual
   risk decisions tied to immutable builds.
 - [ ] **9D.3 · Critical · Reproduce and freeze the candidate.** Depends on
@@ -2262,11 +2374,15 @@ security require renewed audits and a fresh 90-day qualification.
   signing, custody controls and tested governance and treasury emergency
   procedures. Recovery must preserve finalized history.
 - [ ] **10.4** Complete legal and compliance review of the token, treasury,
-  contract platform, custody and launch procedures.
+  contract platform, custody and launch procedures. Include actual payment
+  integrations, provider roles, disclosures, retention, privacy and any
+  trading service offered. Publish scope and residual risks. Do not imply
+  anonymity, investment returns or approval of third-party services.
 - [ ] **10.5** Require recorded go/no-go approval after 10.1, 10.3 and 10.4.
   Verify all prior phase evidence against the exact release, independent
   validator and archive readiness, deterministic replay, stable economics,
-  audit closure and disaster recovery. No waiver can replace programmable
+  9C.5 payment and privacy evidence, audit closure and disaster recovery.
+  No waiver can replace programmable
   execution, public testing or independent audits.
 
 **Exit gate.** Publish approvals and reproducible genesis inputs. Independent operators

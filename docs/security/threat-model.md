@@ -53,6 +53,21 @@ This is a review checklist. See the [security model](security-model.md) for curr
 - treasury debit and credit targeting the same account
 - unreconciled slashing burns.
 
+## Payment and privacy review
+
+The [payment](../spec/adr-0021-everyday-payments.md) and
+[privacy](../spec/adr-0022-privacy.md) decisions add the following
+qualification requirements for clients and operators.
+
+| Risk | Required evidence |
+| --- | --- |
+| A substituted request changes the payee, network or amount | Independent issuer verification and an exact signer display prevent approval of altered terms. Parsing a link has no network or spending side effects. |
+| A merchant acts on a false or incomplete notification | Verify the actual recipient credit in one authenticated finalized block. Keep missing, stale and pruned evidence unresolved. |
+| A receipt or restored register triggers a second delivery | Persist the unique order match and fulfillment identity. Reconcile external delivery and refunds after every interrupted step. |
+| Public evidence reveals more than the intended transaction | Export a selected receipt with a disclosure preview. Demonstrate that contacts, order details and unrelated wallet records stay local. Explain residual ledger linkage. |
+| A provider or operator correlates queries and identities | Test provider consent, route templates, bounded local counters, disabled telemetry, reviewed support copies and aggregate publication. Preserve original signed evidence. |
+| A spending key crosses into a worker or register | Test role separation, recovery, disconnection and authorization on the actual device. |
+
 ## Cooperative protection review
 
 The [successor proposal](../spec/adr-0018-cooperative-protection.md)

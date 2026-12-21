@@ -64,3 +64,15 @@ line on standard error, with `time_unix_ms`, `level`, `component` and
 `message`. Set `NODO_LOG_LEVEL` before startup to `TRACE`, `DEBUG`, `INFO`,
 `WARN` (default) or `ERROR`. CLI errors can share that stream as plain text.
 Human-readable command results and password prompts use standard output.
+
+## Sharing diagnostics
+
+Treat current output as private. Inspect it locally before sharing any
+excerpt. Keep credentials, account queries, identifiers, network addresses,
+local paths and full payloads out of public reports. Preserve original
+evidence and journals in the protected data directory. Prepare a separate
+redacted copy for support. Never change a signed record for publication.
+
+[ADR 0022](../spec/adr-0022-privacy.md) requires future operator tools to
+offer reviewed exports, explicit consent and retention controls. The
+current metrics and debug routes do not establish those guarantees.

@@ -33,8 +33,12 @@ The creator and founding principal locks use a separate progress limit
 to prevent a single large release after a halt. The [creator release test](../spec/adr-0020-genesis-and-monetary-policy.md#creator-release-schedule)
 can defer an installment indefinitely when active stake is too low.
 Unused service allowances expire.
-No payment depends on a market price, external customer or a guaranteed
-return. See the [supply audit](coin-lots.md#successor-genesis-and-reserve-audit).
+Protocol funding requires no market price, external customer or promised
+return. [Merchants](../spec/adr-0021-everyday-payments.md) can quote a
+price privately. The approved native amount remains exact in raw NODO
+units. No trade, refund or application can replenish a burned fee, spend
+restricted principal or enlarge these budgets. See the
+[supply audit](coin-lots.md#successor-genesis-and-reserve-audit).
 
 ## Development policy
 

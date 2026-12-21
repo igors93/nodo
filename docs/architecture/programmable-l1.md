@@ -196,6 +196,23 @@ callbacks, events, metadata and failure cases. Contract assets and logs
 confer no native NODO, fee credit, stake, voting power or reward rights.
 Test counterfeit symbols, malicious callbacks and spoofed transfer events.
 
+## Payments and applications
+
+[Native checkout](../spec/adr-0021-everyday-payments.md) uses a direct
+transfer and verifies its actual recipient credit. It must remain usable
+without depending on any deployed application. Keep orders and merchant
+receipts at the client. Preserve public execution receipts.
+Make the signing surface visibly distinct for a native transfer, a VM
+deposit or withdrawal, a token approval and a contract call.
+
+Use same-chain swaps and conditional escrow to test programmable exchange.
+Check actual input, minimum received, exact asset identity, deadlines,
+permissions, release and refund conditions. Require bounded execution,
+rollback of failed value transfers and reconciliation of any gas charge.
+Verify the final exit back to native lots separately. No application event
+can authorize a native payment, reward or extra issuance. Treat calldata,
+storage and event logs as public under [ADR 0022](../spec/adr-0022-privacy.md).
+
 ## State, protection and public interfaces
 
 - Specify a versioned commitment over the native and execution roots.

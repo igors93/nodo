@@ -73,6 +73,22 @@ inside a compatible file. Successful results are `MIGRATED` or
 `ALREADY_UP_TO_DATE`. It cannot convert plaintext, import old outer
 formats, change the network binding or upgrade the blockchain directory.
 
+## Planned wallet and merchant separation
+
+[ADR 0021](../spec/adr-0021-everyday-payments.md) requires independent
+spending and request-signing credentials. A till receives public accounts
+and approved requests. It cannot sign debits or refunds. A protection task,
+peer session, merchant application or RPC provider never receives a wallet
+secret. The signer decodes the exact approved transaction independently.
+
+Before using new receiving accounts, test recovery of funds and the address
+inventory. Keep separate protected records of issued requests, attempts,
+completed matches and refunds. Restoring keys can recover access to funds
+without recovering the private order records. Reconcile those records
+before resuming checkout. Follow [ADR 0022](../spec/adr-0022-privacy.md)
+for recovery, selective exports and retention. These are future client
+requirements. The current CLI key types and production restrictions remain.
+
 ## Safety requirements
 
 Never entrust real value to development keys. `OutofProcessSigner` exists

@@ -14,6 +14,20 @@ priority to repairs during a quiet period. Once the need is satisfied,
 additional copies of the same result earn nothing. A waiting device
 uses no protection budget.
 
+## Everyday demand
+
+NODO is the settlement asset for [direct transfers and merchant payments](../overview/everyday-payments.md).
+It covers native fees and, under V2, metered contract execution. Eligible
+holders use it for stake, deposits and service-specific bonds. The wallet
+distinguishes spendable funds from locked principal and pending rewards.
+
+Assess utility through the cost and reliability of real payment flows.
+Measure small purchases, receiving a first payment, spending many small
+credits and recovery after an interrupted checkout. Report aggregate
+results without creating a registry of customer activity. Trading volume,
+referrals and self-transfers confer no new rewards. The protocol sets no
+exchange rate, price target or promised return.
+
 ## Which rules apply?
 
 | Profile | Issuance and eligibility |

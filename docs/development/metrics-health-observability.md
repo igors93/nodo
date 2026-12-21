@@ -60,3 +60,14 @@ the reported status. The archive replication gauges have the same
 limitation as their JSON counterparts.
 Alert on `nodo_certified_block_alarm` equal to 1. The gauge uses the
 common labels and omits block hashes, operator paths and diagnostic text.
+
+## Privacy requirements for release
+
+Keep the current exporter on a restricted operator endpoint. A future
+public exporter must omit stable peer, customer and device labels.
+Apply the same field policy to JSON, Prometheus, alerts, traces and
+proxy logs. Record method names and route templates instead of request
+contents or concrete paths containing account or transaction identifiers.
+Use bounded local counters for rate enforcement. Verify aggregate reports
+and redacted support copies against [ADR 0022](../spec/adr-0022-privacy.md).
+Keep original alarm evidence available locally for verification.

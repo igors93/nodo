@@ -7,12 +7,26 @@ summarizes current controls and their limits.
 
 | Boundary | What the node checks | Remaining limitation |
 | --- | --- | --- |
-| User input | Transaction authorization, chain, fee, nonce, metering and pending debit checks. | The [stake ledger](../economics/coin-lots.md) does not trace every liquid movement. |
+| User input | Transaction authorization, chain, fee, nonce, metering, pending debit and [coin-lot checks](../economics/coin-lots.md). | Admission does not establish final payment to an intended merchant. |
 | Network | Signed peer identity, encrypted sessions, message policy, rate limits and peer penalties. | Blocking peer I/O shares a tick with consensus. RPC access needs external restrictions. |
 | Consensus | Signed proposals, registered BLS proofs of possession, historical sets and aggregate PRECOMMIT verification. | Earlier vote admission, lock changes, nil voting and durable signing have known gaps. |
 | Storage | Schema and replay checks, a journaled finalization transaction and [durable file replacement](../architecture/storage-and-reload.md#durable-file-replacement). | Physical storage requires [power-loss qualification](../getting-started/testing.md#external-power-interruption-checks) for each filesystem, device and cache configuration. |
 | Economics | Supply deltas, governance summaries, treasury evidence and recorded slashing decisions. | These checks do not establish conservation across all balances, lots and penalties or a frozen governance electorate. |
 | Keys | Network-specific local-key policy and encrypted candidate-network keys. | The daemon uses local signing material. See [key management](key-management.md). |
+
+## Privacy and payment boundaries
+
+The [privacy decision](../spec/adr-0022-privacy.md) requires minimal
+collection and explicit sharing. Settlement, lot flows and obligations
+remain publicly verifiable. An encrypted peer connection cannot conceal
+the public ledger or prevent a remote provider from observing queries.
+The development RPC has no built-in access control. Keep it private.
+
+The [payment plan](../spec/adr-0021-everyday-payments.md) assigns separate
+roles to a request signer, a payer and an observing register. Verify
+the merchant independently. Verify the exact finalized credit before
+delivery. Neither a payment request nor an exported proof grants spending
+authority. Wallet and register controls still need qualification.
 
 ## Security assumptions
 

@@ -53,6 +53,18 @@ root. The current development receipt includes `coin_lots` in its sorted
 list of affected domains and commits the post-transaction state root. Candidate validation errors return rejection results. A submitted
 transaction need not receive an on-chain receipt if it never executes.
 
+## Payment verification in the successor
+
+An [off-chain request](../spec/adr-0021-everyday-payments.md) adds no
+field to a native transfer. The order ID, customer and commercial details
+remain with the parties. Verify the canonical transaction and its matching
+receipt or execution at one authenticated finalized height, including
+the actual credit to the requested destination. Check the historical
+ordering and proof rules. A balance change, submission response or
+transaction inclusion alone cannot establish the expected payment.
+The [client requirements](../spec/adr-0021-everyday-payments.md#when-a-merchant-may-mark-an-order-paid)
+depend on roadmap 5.12 and 8.10–8.11.
+
 ## State-root rule
 
 In protocol-commitment mode a non-genesis block must match both state and

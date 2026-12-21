@@ -74,6 +74,8 @@ See [what restart checks](architecture/storage-and-reload.md#what-restart-checks
 | Treasury | Implemented foundation | Policy checks and execution evidence exist. Real treasury use is not allowed until governance, custody, and operations mature. |
 | Staking | Implemented foundation | The [staking domain](economics/staking-rewards-and-penalties.md) commits the lots backing validator weight from genesis onward. Final validator economics are still subject to testnet hardening. |
 | Resource fees | Development | The runtime measures transactions and mandatory work, commits block and receipt units and burns each accepted fee in full. See [block capacity](protocol/block-capacity.md). |
+| [Everyday payments](overview/everyday-payments.md) | Planned clients | Test transfers exist. Signed requests, independently verified checkout, receipt export and refund tracking require 5.12, 8.10–8.11 and 9C.5. No live trading application is qualified. |
+| [Privacy defaults](spec/adr-0022-privacy.md) | Design requirement | Public ledger activity is linkable. Wallet defaults, remote provider controls, diagnostic minimization and disclosure tests remain open under 8.12 and 9D. |
 | Validator rewards | Development profile | Validator participation and epoch settlement use provisional parameters. V1 has its own treasury issuance rule. |
 | [Protection work](spec/adr-0019-protection-work.md) | Successor design | Local audits and archival experiments demonstrate individual checks. The five services still need independent proofs, cost measurements and qualification under roadmap 6.4. |
 | [Cooperative protection payments](spec/adr-0018-cooperative-protection.md) | Planned successor only | The current node has no zero-balance work client, hourly qualification or redistribution. Roadmap 6.11 and 8.8 cover implementation and client access. |
@@ -94,5 +96,7 @@ Keep mainnet disabled until all roadmap gates pass.
 - Consensus safety and liveness assumptions are documented and tested.
 - Treasury execution requires governance-backed evidence.
 - Monetary expansion follows explicit policy.
+- Independent clients verify the correct payment and prevent duplicate
+  fulfillment. Public reports and operator surfaces pass the privacy review.
 - Slashing and penalties are evidence-backed and idempotent.
 - Node operators have runbooks, metrics, alerts and recovery procedures.

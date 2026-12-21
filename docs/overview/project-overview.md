@@ -23,6 +23,19 @@ The [roadmap](../roadmap.md) requires programmable V2 for commercial launch.
 Independent operators must test V2 on a public testnet and external auditors
 must review it before the project can approve a fresh mainnet genesis.
 
+## What people will use NODO for
+
+The [payment plan](everyday-payments.md) lets people send funds directly,
+collect bills, buy goods and pay for applications. A merchant can verify a
+sale without holding a customer's keys or operating a validator. Trading
+and escrow are optional applications of the qualified V2 platform.
+The [monetary policy](../economics/monetary-policy.md) sets the funding
+limits. Trade volume never earns a protocol reward.
+
+[Privacy](../spec/adr-0022-privacy.md) is a product requirement. The wallet
+keeps customer records, labels and merchant receipts local by default. Addresses,
+amounts and other evidence of a transfer remain public and linkable.
+
 The planned [Proof of Protection](proof-of-protection.md) lets a participant
 with a new wallet contribute useful work from a home computer or specialized
 equipment. Users control resource limits. Each complete hour qualifies
@@ -52,6 +65,8 @@ Nodo is built around the following goals:
 | --- | --- |
 | Rebuildable state | A node should be able to rebuild accepted state from genesis and finalized history. |
 | Verifiable finality | Finalized blocks must carry enough evidence to verify quorum and validity. |
+| Everyday payments | Verify exact recipient credits and make recovery safe across retries, lost connections and device changes. |
+| Privacy by default | Minimize data collection, separate wallet and service roles and explain what public history reveals. |
 | Auditable economics | New coins, rewards, burns, fees, penalties, and treasury movements must leave canonical records. |
 | Evidence-backed governance | Governance decisions must be reproduced from proposal, vote, tally, decision, and execution records. |
 | Accountable validators | Validator rewards and penalties must be tied to deterministic records. |

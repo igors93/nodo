@@ -20,6 +20,10 @@
 | Redistribution | A supplement to the qualified participants in the original slice when another cycle fails to complete. With no qualifiers, the allocation expires unpaid. |
 | Service reserve | [Successor genesis principal](../spec/adr-0020-genesis-and-monetary-policy.md) usable only by the protocol for earned payments in one category. It has no withdrawal key. |
 | Creator grant | A single genesis allocation with a fixed beneficiary, a four-year lock and 7,300 daily installments subject to active stake coverage. |
+| Payment request | A signed off-chain instruction describing one expected payment. Only the spending wallet can authorize a debit. |
+| Payment proof | Evidence connecting the exact transfer and recipient credit to a trusted finalized block. |
+| Merchant receipt | Optional off-chain acknowledgment of an order. The customer can verify the payment separately. |
+| Pseudonymous transfer | A public transfer identified by accounts. Observers may link activity through timing, amounts and lot history. |
 | Proof of Archival | Evidence of history retention under [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md). On-chain proof settlement remains open. |
 | Observer | A peer that runs without a consensus signer. Its RPC views still show the chain’s validators. |
 | Validator weight | Linear voting power from the frozen set for a height. Genesis weight comes from [distinct locked stake lots](../spec/adr-0016-runtime-binary-profile.md#locked-genesis-allocations). |

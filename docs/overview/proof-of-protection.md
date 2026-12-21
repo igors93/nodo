@@ -97,6 +97,19 @@ after a completed hour and receive both credits offline. This keeps
 payments independent of validator epochs and avoids reversing a credit
 when another participant leaves early.
 
+## Using a credit
+
+Only finalized, spendable lots can fund an [everyday payment](everyday-payments.md).
+The wallet separates these lots from provisional amounts, earned fractions
+and supplements awaiting settlement. It shows the fee and any extra steps
+needed to spend many small lots. Receiving a verified protection credit
+requires no purchase or paid claim. Spending it follows ordinary fee rules.
+
+The [privacy requirements](../spec/adr-0022-privacy.md) keep resource
+settings and device activity local. The public work record still binds
+accepted tasks, sessions, beneficiaries and credits. Changing a receiving
+account cannot erase obligations or qualify the same work twice.
+
 ## A shared budget
 
 [ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md#annual-authorization)

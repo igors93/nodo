@@ -115,6 +115,60 @@ produce no artificial demand or credit. Previously completed hours must
 survive. Compare the same service submitted directly and in an aggregate
 and show that its underlying units can enter the ledger only once.
 
+## Payment and privacy trials
+
+These are acceptance criteria for [ADR 0021](../spec/adr-0021-everyday-payments.md)
+and [ADR 0022](../spec/adr-0022-privacy.md). Run on isolated test assets
+first. Repeat on the V2 upgrade and fresh-genesis paths. Keep test orders
+and identity data synthetic. This section reports no completed trials.
+
+### A reproducible checkout
+
+Use a request opened on finalized block 100, valid through height 110,
+for a fresh address and 250,000,000 raw units. In a fixture where the
+required and offered fee is 10,000 raw units, begin with 250,010,000
+spendable units. A valid direct payment leaves the payer at zero, credits
+250,000,000 and burns 10,000. Verify the exact output, supply delta,
+nonce, receipt and block certificate. Repeat from independently earned
+lots and with one raw unit missing. Keep unrelated system changes
+separate in supply comparisons.
+
+| Case | Required result |
+| --- | --- |
+| Inclusion at 100, 101, 110 and 111 | Match only 101 and 110. Verification after 110 still accepts timely inclusion. A late credit remains final and needs review. |
+| Duplicate or changed QR, wrong chain or genesis, changed merchant key, invalid precision | Reject invalid requests. Verify key changes independently. Scanning sends no network request and never signs. A repeated known request shows its existing status. |
+| Same amount to another account, partial, excess or a counterfeit asset | No automatic match. Keep real credits visible for reconciliation. |
+| Timeout after submission or a same-nonce replacement | Resolve every candidate against final history. Never sign a new debit because one endpoint missed the transaction. |
+| Mixed header, wrong receipt, changed output, unrelated system receipt, stale checkpoint, missing set transition | Withhold approval. Require matching independently verified evidence. |
+| Pruned body, unavailable archive, partial sync or delayed notification | Keep unresolved until verified. Compare a recovered proof with full replay. |
+| Crash before and after address reservation, signing, order match, fulfillment and refund | Restore without address reuse, duplicate debit, repeated delivery or excess refund. Reconcile uncertain external actions. |
+| Two tills, an offline register or concurrent webhook deliveries | One order and one credit can match once. Defer delivery until order state is available. No order disclosure or fulfillment to a holder of a copied public proof. |
+| Contract swap expires, output falls below the agreed minimum or a call reverts | No false native receipt. Verify the application result, any nonce or gas cost and all backing and burn deltas. |
+
+Compare two wallet implementations, a register with no spending key,
+an independently verifying light client and full replay. Measure p50,
+p95 and p99 time from submission to verified payment, fee relative to
+purchase, proof size and cost, resource use per new address, time to
+spend small earned lots and unresolved outcomes. Separate finalization
+delay from proof retrieval. Require zero incorrect paid states and zero
+duplicate fulfillments. Report failures and sample sizes alongside times.
+
+### Disclosure and recovery
+
+Use distinctive synthetic contact, device, delivery and invoice fields.
+Inspect public transactions, proofs, application calls, events, logs,
+metrics, traces, proxy routes, backups, crash reports and support exports.
+Keep a separate expected field list for each surface. Check errors and
+debug modes too. Fail on unexpected disclosure or undisclosed provider
+traffic. Verify a one-payment export excludes unrelated wallet records.
+
+Repeat with optional telemetry disabled, enabled and withdrawn, a remote
+provider unavailable, stale local backups and interrupted deletion.
+Confirm local retention limits, recovery of prior address assignments
+and unresolved payments, unchanged signer journals, public audit roots,
+grant progress and protection eligibility. Compare public release reports
+against the permitted measurement fields before publication.
+
 ## Incremental reload
 
 Run `ctest --test-dir "$BUILD" -V -R 'IncrementalStateHotPath|PersistentChainStore|LocalArtifactImportService|CommandLineStake'`
