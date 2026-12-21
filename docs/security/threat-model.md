@@ -62,6 +62,10 @@ requires independent checks before activation.
 | --- | --- |
 | Unfunded enrollment consumes verification capacity | Bounded admission and task queues preserve progress for consensus, ordinary transactions and a new participant with zero NODO. |
 | Duplicate assignments, collusion or forged work | Independent replay accepts each authorized service once and rejects self-reports, replayed challenges and unsupported coverage. |
+| Missing blocks or repeated execution inside a proof | Verify the exact assigned range, rule versions, intermediate commitments and unique coverage. Reject gaps, overlaps and reordered subproofs. |
+| Redundancy or sampling mistaken for retention | Validate coding and distinct fragments, then recover the original committed bytes independently. Publication samples cannot authorize pruning. |
+| Artificial demand consumes the protection budget | Reproduce assignment limits from finalized inputs. Test idle capacity, expiry, reassignment and simultaneous recovery requests without creating duplicate obligations. |
+| A remote audit report interrupts consensus | Treat an unverified report as a request for independent review. Only the established local certified-divergence procedure may raise its signing barrier. |
 | Withheld proofs or selective exits divert provisional shares | Staggered sessions and related identities cannot manufacture demand, move rewards across intervals or invalidate completed hours. Measure censorship and review the redistribution incentives. |
 | Clock jumps, restarts or a protocol upgrade change eligibility | Reconstructed coverage and deadline decisions match the original signed records on both sides of each boundary. |
 | Offline credit or rounding creates duplicate money | An independent auditor reconciles each basic share, supplement, unissued amount, fractional obligation and monetary lot. |

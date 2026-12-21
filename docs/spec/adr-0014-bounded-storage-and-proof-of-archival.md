@@ -11,10 +11,10 @@ protocol with finalized provider proofs and tested archival recovery
 can authorize removal (6.9 and 9B.4). Live peer retrieval remains open
 (5.3 and 5.9).
 
-[ADR 0018](adr-0018-cooperative-protection.md) supersedes the original
-archival reward proposal. It defines how a successor protocol can credit
-verified custody work alongside other protection tasks. The retention
-and recovery requirements in this ADR still apply.
+[ADR 0019](adr-0019-protection-work.md) describes the work a successor
+can request from protectors. [ADR 0018](adr-0018-cooperative-protection.md)
+governs credit for verified contributions. The retention and recovery
+requirements in this ADR still apply.
 
 ## Problem
 
@@ -330,6 +330,11 @@ the published counts and the unchanged block inventory.
   start at that base. A full audit of earlier epochs still requires the
   original prefix and its settlement evidence.
 
+These are local checks. A paid historical audit under roadmap 6.4.3 needs
+an authorized range, authenticated starting state, historical rules and
+independently verifiable evidence of the assigned work. Matching an
+already published root or signing the CLI output cannot earn credit.
+
 ## Archive segments
 
 History is cut into segments of `archiveSegmentBlocks`: segment `k` holds
@@ -348,6 +353,30 @@ commitments from local blocks. The `archive-index` tree commits to the
 ordered [encoded commitments](../../src/archive/ArchiveSegment.cpp).
 The segment ID is 32 bytes. The stored commitment also carries the
 geometry and roots needed to verify pieces.
+
+### Proposed redundancy and repair
+
+Roadmap 6.4.2 may add a versioned erasure code over the sealed stream.
+Preserve the original segment ID, piece root and archive index. Bind the
+coding parameters, original length, padding, fragment indices and fragment
+commitments to that segment in separate authenticated metadata. Verify
+that the encoding matches the original before relying on the redundancy.
+
+For example, a Reed–Solomon trial with ten data fragments and six parity
+fragments must recover identical original bytes from any ten distinct
+valid indices. Reject duplicates, mixed segments and altered fragments.
+With fewer than ten valid indices, obtain more fragments or another copy.
+This example sets no network parameter. Six parity fragments add no
+operators or complete replicas to the retention count.
+
+Bind each repair assignment to a documented need such as a verified
+deficit or a scheduled recovery drill. Stage the result in isolation.
+Rebuild the canonical segment commitment and check its membership
+against the authenticated archive index. Before restoring the range
+to service, require an independent node to retrieve and replay it with
+the original finality evidence. A fragment hash alone cannot establish
+a repair. If any check fails, retain the original evidence and keep
+deletion blocked.
 
 ## Proof of Archival
 
@@ -447,8 +476,12 @@ each piece against the segment root.
 | `MISSED` | No valid proof by the deadline | Lowers availability. Earns no credit and supplies no evidence of fraud. |
 | `FRAUD` | The provider **signed** an invalid answer to its own valid challenge | Verifiable `ArchivalFaultEvidence`; immediate removal; the only basis for a bond penalty (`archiveFraudPenaltyBasisPoints`) |
 
-Availability is `passed / issued` per slot and epoch. An epoch with
-availability under `archiveMinAvailabilityBasisPoints`, or with fraud, fails.
+The archival availability score measures challenge responses as
+`passed / issued` per slot and epoch with issued challenges. It cannot
+establish that a newly published block was available to peers. Roadmap
+6.4.5 tests that question separately through data availability sampling.
+An epoch fails on fraud or an availability score below
+`archiveMinAvailabilityBasisPoints`.
 Reliability ramps from `archiveReliabilityFloorBasisPoints` to 1.0 over
 `archiveReliabilityRampEpochs` consecutive good epochs and drops to the
 floor after a failed one. `archiveRemovalFailedEpochs` consecutive failures
@@ -458,21 +491,28 @@ about a provider. **No penalty without verifiable evidence.**
 
 ### Replication
 
-Replication counts **distinct operators that proved the segment** in the
-epoch, never claimed or assigned identities. Segments below the target are
-under-replicated; segments at or below `max(1, minProvenReplicasBeforePrune)`
-are critical. Bytes are accounted as history bytes, proven replica bytes
-and target replica bytes; prices are left to governance and never
-hard-coded.
+In the [reference report](../../src/archive/ArchivalScoreLedger.cpp),
+`provenReplicas` counts distinct operator IDs for assigned providers
+with challenges, sufficient response scores and no fraud for that
+segment. Physical independence and recovery still require separate
+evidence. The report distinguishes original history bytes, replica
+bytes based on the count and target replica bytes.
+
+Segments below the target are under-replicated. Segments at or below
+`max(1, minProvenReplicasBeforePrune)` are critical. These counts can
+inform demand for new custody assignments. The successor must verify
+them from finalized evidence before relying on them for payment or
+retention decisions.
 
 ### Rewards
 
 Roadmap 6.9 must derive each custody result from a finalized assignment,
 challenge, response and actual inclusion height. A valid spot-check proves
-one timely response. It cannot by itself establish an hour of coverage.
-The successor must specify which intervals each proof covers and how to
-verify continuous service before archival work can earn credit. An
-epoch availability score cannot fill gaps between samples.
+one timely response. Roadmap 6.4.1 must specify how to verify service
+over time and separately demonstrate that an independent node can recover
+the data. Require periodic recovery tests even during low transaction
+volume. An epoch score cannot fill gaps between samples or establish an
+hour of coverage.
 
 Roadmap 6.11 applies the [cooperative protection rules](adr-0018-cooperative-protection.md)
 once per accepted contribution. The interval budget and useful work

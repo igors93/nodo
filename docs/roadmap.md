@@ -16,8 +16,10 @@ opens no implementation phase and clears no safety gate.
 
 **Cooperative protection.** [ADR 0018](spec/adr-0018-cooperative-protection.md)
 defines open participation and payment by complete individual hours.
-The [participant guide](overview/proof-of-protection.md) explains what
-8 hours and 59 minutes earns. The new requirements are open. Items
+[ADR 0019](spec/adr-0019-protection-work.md) specifies the five
+services, their evidence and how finalized history creates demand.
+The [participant guide](overview/proof-of-protection.md) explains the
+work and the 8h59 example. The new requirements are open. Items
 1.18, 2.14, 3.21 and 5.11 prepare the isolated successor. Items 6.4,
 6.9 and 6.11 implement and audit the economic rules. Items 7.1 and 8.8
 cover migration and the client. Repeat qualification in 9A–10. Preserve
@@ -551,15 +553,19 @@ phase gate. Each unresolved contradiction below blocks that gate.
   within the closed message registry or through a new version.
 
 - [ ] **1.18 · Critical · Review the cooperative protection rules.**
-  Turn [ADR 0018](spec/adr-0018-cooperative-protection.md) into a testable
+  Turn [ADR 0018](spec/adr-0018-cooperative-protection.md) and
+  [ADR 0019](spec/adr-0019-protection-work.md) into a testable
   successor specification. Freeze individual 3,600-second cycles, service
   coverage, slice origin and length, proof cutoffs, deadline equality,
   dispute resolution, work weights, targets, budget partition, rounding
   and settlement bounds. Specify a zero-balance CPU path with no stake or
   prepaid fee. Publish independent worked vectors for incomplete hours,
-  staggered starts, departures, time jumps and policy changes. Review
-  how much work a proof actually establishes and how to avoid rewarding
-  duplicate demand. Depends on 1.7–1.12 and 1.17. Keep V1 closed.
+  staggered starts, departures, time jumps and policy changes. Specify
+  which finalized facts open, renew, expire or cancel each task. Define
+  admission before every hour, replacement work when demand disappears
+  and treatment of a network shortfall without fabricated coverage. Review
+  what each proof establishes and prevent duplicate demand. Depends on
+  1.7–1.12 and 1.17. Keep V1 closed.
 
 **Exit gate:**
 - Specification v1 is published under `docs/spec/` with test vectors.
@@ -829,6 +835,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Specify and test separate successor codecs and signing domains for
   enrollment, session start and stop, assignments, challenges, responses,
   coverage proofs, finalized outcomes, interval summaries and credits.
+  Version the exact public inputs for replay ranges, proof aggregation,
+  encoding metadata, fragment recovery and sampling. Reject proofs from
+  the wrong task or program even when the final digest matches.
   Bind the chain, rule hash, anchor, task, beneficiary, key, session,
   cycle and slice. Define canonical deduplication across workers, relays
   and task types. Reject stale, oversized, replayed or ambiguous records
@@ -1387,7 +1396,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 - [ ] **3.21 · Critical · Persist pending protection and settlement state.**
   Build isolated successor storage and synthetic transition fixtures
-  under 2.14. Commit accepted work, coverage, open cycles, budget sources,
+  under 2.14. Commit demand and audit cursors, assignments, original
+  work IDs across aggregates and retries, accepted work, coverage,
+  open cycles, budget sources,
   eligible totals, deadlines, pending redistributions, fractional credits,
   paid identities and settlement cursors. Include outstanding obligations
   in the checkpoint and retention rules. Publish receipts, supply, lots,
@@ -1577,7 +1588,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
 
 - [ ] **5.11 · High · Deliver work and verifiable results to ordinary devices.**
   Implement negotiated successor messages for discovery, assignments,
-  proof submission, expiry and receipt retrieval. Support a small CPU
+  proof submission, expiry and receipt retrieval. Deliver authenticated
+  range inputs and bounded state witnesses, fragment requests, recovery
+  responses and publication samples. Support a small CPU
   client with no local archive or funds. Verify finality and membership
   from a trusted anchor. Provide bounded retry, deduplication, backpressure
   and fair admission under churn and identity splitting. Test delayed
@@ -1618,19 +1631,60 @@ treasury issuance and validator accountability rules.
   and verifiers on the isolated successor. Qualify at least one useful
   CPU-only task on a modest machine without an archive. Document what
   the proof establishes, benchmark creation and verification and publish
-  independent vectors. Exercise audit, repair, availability and retrieval
-  separately. Unproven task types earn zero. Reject votes, stake,
+  independent vectors. Qualify the following services in the order in
+  [ADR 0019](spec/adr-0019-protection-work.md). Keep unproven task
+  types disabled for payments. Reject votes, stake,
   self-reported utilization and copied outputs as work claims.
   Depends on 2.14, 3.21, 4.8, 4.15 and 5.11.
 
+  - [ ] **6.4.1 · Preserve and retrieve history.** Verify challenges for
+    sealed segments and checkpoints. Distinguish possession, replica
+    evidence, coverage over time and actual recovery. Test loss of a
+    provider, withheld data and a valid spot check followed by failed
+    retrieval. Measure full restoration by an independent node. Use
+    isolated fixtures here. Integrate real custody obligations in 6.9.
+  - [ ] **6.4.2 · Reconstruct missing fragments.** Authenticate the
+    encoding, indices, length, padding and original commitment. In a
+    10+6 Reed–Solomon trial verify every ten-index subset, refusal with
+    nine, corrupt fragments, duplicate indices and mixed segments.
+    Stage repairs until another node retrieves and verifies the original
+    data. Count neither fragments as operators nor retries as new work.
+  - [ ] **6.4.3 · Audit finalized ranges continuously.** Implement bounded
+    recurring coverage from a verified opening state. Replay every height,
+    signature, QC, rule transition, receipt, supply change, lot, reward,
+    penalty, treasury payment and checkpoint within scope. Compare with
+    [independent replay](../src/node/ProtocolStateTransition.cpp) and
+    [retained checkpoint audit](../src/node/history/CheckpointService.cpp).
+    Test the range (100,000, 101,000], smaller partitions, non-genesis
+    bases, a missing interior height, wrong historical rules and forged
+    summaries. Preserve the 3.14 alarm boundary. Require proof of the
+    assigned work before paying a result.
+  - [ ] **6.4.4 · Prove execution and aggregate results.** Evaluate
+    SNARK and STARK candidates for the exact versioned transition.
+    Verify anchored inputs and outputs and compare with full replay.
+    Reject gaps, overlaps, reordered subproofs, changed programs and
+    repeated work IDs. Benchmark ordinary CPU batches and accelerators.
+    Show a material verification saving against replay, including input
+    and aggregation costs. No automatic second credit for aggregation.
+  - [ ] **6.4.5 · Sample publication availability.** Define authenticated
+    shares, coding checks, sample selection after commitment, deadlines,
+    independence assumptions and confidence bounds. Compare against
+    reconstruction under loss and withholding. Verify the observer's
+    contribution and actual delivery independently before paying either.
+    Sampling cannot certify execution, durable custody or pruning.
+
 - [ ] **6.5 · High · No economic simulation or abuse analysis.**
   *Fix:* agent-based simulation of rewards, fees, slashing, stake splitting, cartel and censorship incentives, and treasury drain; publish the rationale for every parameter.
-  Include protection demand below and above target, proof costs, hardware
+  Include protection demand below and above target, energy and proof costs, hardware
   concentration, deliberate exits, related accounts collecting forfeitures,
   deadline censorship and fractional rounding. Quantify how incomplete
   work affects the pool. Require mitigation and independent review before
   enabling any rule that benefits manufactured demand, account splitting
-  or strategic early exits. Use 6.11 results for the final report.
+  or strategic early exits. Compare a quiet chain with excess capacity,
+  sustained traffic and simultaneous replica losses. Measure useful
+  work per unit of energy, service backlogs, involuntary coverage gaps
+  and the cost of keeping old data recoverable over time. Use 6.11
+  results for the final report.
 
 - [ ] **6.6 · Medium · Reconcile inflation policy consumers.**
   `include/node/MonetaryFirewall.hpp:14–15` now aliases the economics constant. The remaining risk is inconsistent policy selection across `src/node/ControlledIssuance.cpp`, `src/node/MonetaryFirewall.cpp` and `src/economics/MonetaryPolicy.cpp`. Require all consumers to derive the same historical schedule and demonstrate agreement on the first and last block of each issuance range. Depends on 6.1–6.2.
@@ -1680,23 +1734,36 @@ treasury issuance and validator accountability rules.
     checks in `TransactionAdmissionValidator`, `TransactionExecutionRouter`
     and `StateTransitionPreview`.
   - [ ] **6.11.2 · Schedule useful work and verify unique results.**
-    Assign tasks from internal demand without external buyers. Normalize
-    accepted work under historical weights. Deduplicate retries, replicas
+    Derive bounded queues from finalized blocks and service deadlines.
+    Use history size and age, transaction load, pending proofs, coverage
+    gaps, confirmed replica deficits and recovery needs. Admit zero or
+    more tasks per block. Keep older obligations moving without artificial
+    traffic. Fix purpose, beneficiary, proof, deadline, maximum cost and
+    units before assignment. Rotate fairly through compatible workers.
+    Normalize accepted work under historical weights. Deduplicate retries, replicas
     and multiple devices submitting the same assignment. Ensure parallel
     work increases weight without accelerating the clock or allowing a
     beneficiary to collect its own forfeiture. Test a home CPU,
     accelerators, professional hardware, changing resource limits within
-    an hour and an empty queue. The hardware label, configured percentage,
+    an hour and an empty queue. Check demand and verification capacity
+    before each hour. Try compatible replacement work during shortages.
+    The hardware label, configured percentage,
     local clock and number of keys never determine pay.
   - [ ] **6.11.3 · Close each hour independently.** Use finalized BFT
     time from the acknowledged start and verifiable coverage for every
     slice. Test 0, 3,599, 3,600, 3,601, 7,199 and 7,200 seconds. At 8h59
     pay eight hours and forfeit all 59 remaining minutes. Test offset
     starts, stops, reconnects, chain halts, exact proof deadlines, late
-    receipts, epoch crossings and restarts. Prohibit joining incomplete
+    receipts, epoch crossings and restarts. Distinguish a network shortfall
+    from an operator departure. Verify zero idle credit, no debt or
+    penalty for unavailable work and no loss of completed hours.
+    Prohibit joining incomplete
     sessions or invalidating an earlier complete hour on exit.
   - [ ] **6.11.4 · Partition a single authorized budget.** Commit slice
-    budgets, work targets and per-task weights before assignment. Test
+    budgets, work targets and per-task weights before assignment. Replay
+    adaptive priorities from finalized inputs without adjusting past
+    prices. Test that shifts in demand cannot enlarge the authorized
+    pool, reward unused capacity or count the same result twice. Test
     a lone contributor below, at and above target, then equal and unequal
     participants up to one million. Preserve monetary ceilings, full
     fee burns and separately authorized obligations. Never reuse a budget
@@ -1717,6 +1784,8 @@ treasury issuance and validator accountability rules.
 
     | Existing path | Required change |
     | --- | --- |
+    | [ChainAuditor](../src/node/ChainAuditor.cpp) and [AuditAssignment](../src/node/AuditAssignment.cpp) | Keep the latest-artifact validator assignment as a diagnostic. Replace it for paid work with independently authorized ranges, recurring coverage and proof of execution. A check on a suffix cannot attest to the prefix. |
+    | [DataAvailabilityAuditValidator](../src/node/DataAvailabilityAuditValidator.cpp) and [ValidationWorkRecord](../include/economics/ValidationWorkRecord.hpp) | Isolate challenge ID and digest comparisons and development validator weights. They do not prove a sampled share, timely delivery or an hour of protection. |
     | [ProtectionWorkType](../src/economics/ProtectionWorkType.cpp) and [ArchivalRewardSchedule](../src/economics/ArchivalRewardSchedule.cpp) | Replace the consensus-only default, fixed 60% floor, zero compute share, ambiguous work labels and caller-provided tallies. Reject unknown kinds. Preserve old history parameter IDs. |
     | [ProtectionTreasury](../src/node/ProtectionTreasury.cpp), [ProtectionRewards](../src/node/ProtectionRewards.cpp) and [RuntimeBlockPipeline](../src/node/RuntimeBlockPipeline.cpp) | Remove score-derived grants, fixed uptime and vote values, last-recipient rounding and grant-derived work from the new path. Accept only verified task evidence. |
     | [EpochRewardSettlementService](../src/node/EpochRewardSettlementService.cpp), [EpochRewardDistributor](../src/economics/EpochRewardDistributor.cpp) and [EpochParticipation](../src/node/EpochParticipation.cpp) | Keep validator participation separate. Replace validator-only eligibility, address-order leftovers and epoch-only payout timing for protectors. |
@@ -1747,6 +1816,9 @@ treasury issuance and validator accountability rules.
 - An independent implementation reproduces 6.9 and 6.11 from finalized
   evidence, including the zero-balance path and the 8h59 case. Publish
   the economic review of forfeitures, admission fairness and concentration.
+- Publish a verification and cost report for each 6.4 service, including
+  the limits of its claims. Demonstrate a useful CPU path, recurring
+  coverage of old history and safe idle behavior under excess capacity.
 - An external economic review is complete.
 
 ---
@@ -1857,10 +1929,14 @@ treasury issuance and validator accountability rules.
     unsupported controls and decline incompatible work. Measure actual
     use at 0%, 10% and 100% under foreground load. Publish tolerances,
     supported devices and a conformance path for specialized hardware.
-  - [ ] Show confirmed session start, remaining time, coverage gaps,
+  - [ ] Select compatible work within user limits. Show the requested
+    service, assigned range or fragment, deadline, waiting status,
+    confirmed session start, remaining time, coverage gaps,
     accepted and rejected work, reasons, estimated share, completed
     hours, redistribution and credited lots separately. Warn before
-    forfeiting a partial hour. Show no guaranteed rate during idle time.
+    forfeiting a partial hour. Release resources and show zero credit
+    while waiting for demand. Test a shortage before renewal and during
+    a cycle, including an unavailable replacement and a user playing a game.
   - [ ] Add bounded, authenticated queries by beneficiary and cycle to
     CLI, RPC and wallet. Prove outcomes against one finalized height.
     Keep [validator status](../src/app/CommandLineInterfaceStake.cpp),
@@ -1967,8 +2043,10 @@ items require 9A and the build, sanitizer and provenance gates of 0.5,
   governance, treasury, issuance and cooperative credits with VM load.
   Replay overlapping hours, forfeitures, offline supplements, custody
   and epoch boundaries concurrently. Reject synthetic demand, contract
-  claims and duplicate archival payouts. Verify timely
-  retrieval by distinct bonded operators, recoverability and bounded budgets
+  claims and duplicate archival payouts. Requalify 6.4.1–6.4.5 under the
+  actual V2 rules, including historical program selection across upgrades,
+  recovery of code and receipts, and aggregation of adjacent proofs.
+  Verify timely retrieval by distinct bonded operators, recoverability and bounded budgets
   for executable history. Document the limits of physical replica claims.
   Test proof withholding, fraudulent work, storage churn and starvation.
 

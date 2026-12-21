@@ -8,6 +8,12 @@ limits. A participant who delivers less useful work under a lower limit
 receives less weight. Hardware specifications and configured percentages
 carry no weight by themselves. The software does not yet pay these rewards.
 
+[Service demand](../spec/adr-0019-protection-work.md) comes from both new
+blocks and existing obligations. For example, a missing replica can give
+priority to repairs during a quiet period. Once the need is satisfied,
+additional copies of the same result earn nothing. A waiting device
+uses no protection budget.
+
 ## Which rules apply?
 
 | Profile | Issuance and eligibility |

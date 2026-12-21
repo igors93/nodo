@@ -85,6 +85,36 @@ Block 1 remained readable at height 1,024. These measurements describe
 the fixed-account workload on one machine. Use the cache counts as the
 regression check and measure process memory separately on each platform.
 
+## Proposed protection workloads
+
+These are future trials for [ADR 0019](../spec/adr-0019-protection-work.md)
+and roadmap 6.4–6.5. The existing block benchmark does not exercise them.
+Use the following illustrative mixes of requested work to compare resource
+costs. Each column totals 100%. They set no payment rates, guaranteed work
+volumes or mandatory split of issuance.
+
+| Service | Small network | Growing network | Established network |
+| --- | ---: | ---: | ---: |
+| Preservation and retrieval | 20% | 25% | 25% |
+| Redundancy and recovery | 10% | 10% | 10% |
+| Historical audit | 25% | 20% | 15% |
+| Execution proofs | 30% | 35% | 40% |
+| Availability sampling | 15% | 10% | 10% |
+
+Hold the history and finalized demand constant while changing the number
+and type of devices. Then vary demand with the same machines. Compare a
+quiet chain with overdue audits, a missing replica, a proof backlog and
+a fully served chain. Measure delivered work, verification cost, energy,
+oldest outstanding request, credit delay and interference with consensus.
+Document hardware, limits and inputs so another operator can repeat the trial.
+
+Verify that a shortage before renewal starts no new cycle. Withdraw a
+task mid-hour and test both a compatible replacement and no replacement.
+Check the recorded cause, coverage and amounts on replay. Waiting must
+produce no artificial demand or credit. Previously completed hours must
+survive. Compare the same service submitted directly and in an aggregate
+and show that its underlying units can enter the ledger only once.
+
 ## Incremental reload
 
 Run `ctest --test-dir "$BUILD" -V -R 'IncrementalStateHotPath|PersistentChainStore|LocalArtifactImportService|CommandLineStake'`

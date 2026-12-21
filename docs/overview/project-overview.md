@@ -27,7 +27,10 @@ The planned [Proof of Protection](proof-of-protection.md) lets a participant
 with a new wallet contribute useful work from a home computer or specialized
 equipment. Users control resource limits. Each complete hour qualifies
 separately for a share of a bounded budget. BFT validators retain finality
-authority. The [successor design](../spec/adr-0018-cooperative-protection.md)
+authority. The [work plan](../spec/adr-0019-protection-work.md) gives
+priority to recovering history and auditing the state that it produced.
+Demand can persist when transaction volume falls. Excess capacity can
+stay idle. The [successor design](../spec/adr-0018-cooperative-protection.md)
 still needs a verified CPU-only task and an independently audited payment path.
 
 ## What Nodo is not yet

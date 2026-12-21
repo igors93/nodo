@@ -34,6 +34,17 @@ The development CLI's local block-production path builds a PRECOMMIT with
 one local signer and still requires the quorum threshold. It does not exercise
 the distributed proposal and voting loop.
 
+## Proposed protection work after finalization
+
+The [successor design](../spec/adr-0019-protection-work.md) derives
+assignments from finalized history and scheduled service checks.
+Protector devices perform the expensive work outside the consensus loop.
+A bounded native verifier checks submitted evidence on the chain.
+Validators continue to check blocks and finality under the applicable
+rules. They never wait for a volunteer to complete an audit or proof
+before finalizing its source block. The [hourly ledger](../spec/adr-0018-cooperative-protection.md)
+counts only eligible work. The development daemon does not run this service.
+
 ## Runtime boundaries
 
 - Asio workers [pin the last committed RPC view](storage-and-reload.md#committed-rpc-views).

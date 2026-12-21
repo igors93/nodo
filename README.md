@@ -37,7 +37,11 @@ is the preferred option pending evaluation.
 
 The planned [cooperative protection service](docs/overview/proof-of-protection.md)
 lets people start with zero NODO and choose how much of their equipment to
-use. Verified work in complete individual hours shares a capped budget.
+use. [Protection tasks](docs/spec/adr-0019-protection-work.md) include
+preserving and repairing history, replaying assigned blocks, proving
+execution and sampling published data. The client can wait when there
+is no useful demand. Verified work in complete individual hours shares
+a capped budget.
 Leaving after 8 hours and 59 minutes preserves eight hours. The remaining
 share goes to others who qualified during the same intervals, or stays
 unissued if nobody qualified. [ADR 0018](docs/spec/adr-0018-cooperative-protection.md)

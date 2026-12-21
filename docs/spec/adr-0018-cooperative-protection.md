@@ -5,7 +5,8 @@
 for independent review and testing. No live payouts, new wire types,
 parameter values or production activation are authorized by this document.
 See [Proof of Protection](../overview/proof-of-protection.md) for the
-participant experience and [the roadmap](../roadmap.md) for release gates.
+participant experience, [ADR 0019](adr-0019-protection-work.md) for
+service evidence and [the roadmap](../roadmap.md) for release gates.
 
 ## Decision
 
@@ -34,22 +35,22 @@ External networks would require a separate future decision.
 
 ## What counts as work
 
+[ADR 0019](adr-0019-protection-work.md) separates custody and retrieval,
+repair, continuous historical audit, execution proofs and publication
+sampling. Each service has its own acceptance test. A successful local
+audit, matching digest or proof of possession cannot stand in for the
+other services.
+
 A versioned task definition must specify the internal demand, assignment,
 inputs, challenge, acceptance predicate, coverage rule, integer weight,
 deduplication key, deadlines and maximum proof, verification and storage
-costs. Close admission when useful demand or verification capacity runs out.
-Display that condition before accepting a new session. A client must
-be able to decline work or stop without a debt or a stake penalty.
+costs. Check expected demand and verification capacity before every
+cycle, including renewal. Defer the start while either is exhausted.
+Show that status and release unused resources. A client may decline
+work or stop without a debt or a stake penalty.
 
-| Candidate service | Evidence required before enabling rewards |
-| --- | --- |
-| CPU verification of an assigned block range or state transition | A proof bound to the assignment, authenticated inputs and computed outputs. A publicly known root or signed assertion of replay is insufficient. |
-| Integrity and recovery of history or snapshots | A verifiable result for a requested fragment, repair or reconstruction against a finalized commitment. Credit each authorized result once. |
-| Availability, transfer and retrieval | Independent evidence that the requested data was supplied within the agreed window. Possession alone or reciprocal traffic reports do not prove useful delivery. |
-| Archival custody | Finalized assignments, distinct operators, challenges and outcomes under [ADR 0014](adr-0014-bounded-storage-and-proof-of-archival.md). A successful sample alone cannot cover an hour. |
-
-These are candidates. No generic proof of CPU usage is assumed. An
-unverified task has zero payable weight. Require at least one demonstrated
+No generic proof of CPU usage is assumed. An unverified task has zero
+payable weight. Require at least one demonstrated
 CPU-only task before qualifying the feature. Replication earns additional
 credit only for explicitly requested, independently verified copies.
 Keep archive bonds and retrieval duties specific to custody. Reward
@@ -82,12 +83,17 @@ slice is an accounting unit. Several slices can share one proof or block.
 2. Cycle `k` covers `[a + 3600*k, a + 3600*(k+1))`. Work at the right
    boundary belongs only to the next cycle. Participants can start at
    different offsets. Neither UTC clock hours nor validator epochs restart
-   a session. Use checked integer arithmetic for all times and indices.
+   a session. If the next cycle cannot be admitted, end the session at
+   the completed boundary. Waiting adds no time. A later admission
+   establishes a fresh start. Use checked arithmetic for times and indices.
 3. Require verifiable coverage for every slice of a cycle and positive
    accepted work. Coverage is a property of the assigned service. Never
    infer it from a heartbeat, wall clock, block count or one late response.
    A time jump, a chain halt or missing tasks cannot manufacture coverage.
    A resource limit change is harmless while the evidence still qualifies.
+   Offer replacement work within the same limits if demand falls away.
+   Record a network shortfall separately from a voluntary exit. A genuine
+   gap leaves that cycle ineligible in either case.
 4. An explicit stop ends the session at the recorded boundary. A genuine
    coverage gap breaks continuity. A reconnect or restart can resume only
    if evidence still covers the same continuous period and arrives by
@@ -121,6 +127,13 @@ source of each slice's budget before work begins. Partition issuance
 windows deterministically even at a change of policy or cadence. Never
 reserve the same raw unit twice. A stalled chain creates no catch-up
 allowance for unserved time.
+
+Use [finalized demand](adr-0019-protection-work.md#from-a-finalized-block-to-a-paid-service)
+to adjust future service priorities and weights within this pool. A
+change in priorities cannot reprice an existing assignment. The choice
+of task, the proof of its result and the decision to pay are distinct.
+Count the underlying units only once even when several proofs are
+combined or passed to another verifier.
 
 Use the following quantities for a single slice. All calculations use
 checked integers and full-width intermediate products.

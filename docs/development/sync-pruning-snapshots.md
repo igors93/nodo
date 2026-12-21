@@ -399,3 +399,16 @@ Roadmap 6.9 must verify custody on chain before 6.11 can count its work
 toward an [hourly cycle](../spec/adr-0018-cooperative-protection.md).
 Ending a cycle early forfeits its provisional share without releasing
 custody. Reward eligibility never enables block body deletion.
+
+### Reading the proposed service evidence
+
+[ADR 0019](../spec/adr-0019-protection-work.md) distinguishes the evidence
+needed for each service. The following checks are successor requirements.
+The current CLI does not offer paid work or automatic fragment repair.
+
+| Observation | What an operator still needs to check |
+| --- | --- |
+| A provider returns a valid sampled piece | Verify separate coverage records for the assigned period and test retrieval of the full committed range. |
+| Peers can sample newly published data | Check the sampling assumptions and publication window. Test long-term retrieval separately. |
+| A worker reconstructs missing fragments | Keep the result isolated until the original commitment matches and an independent node retrieves and replays the range with finality evidence. |
+| A local audit succeeds | Inspect the starting anchor and exact height range. A local result cannot serve as a paid proof of execution. |

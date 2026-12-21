@@ -86,7 +86,8 @@ See [staking and rewards](staking-rewards-and-penalties.md).
 allocation rules for [Proof of Protection](../overview/proof-of-protection.md).
 Each work interval has a maximum budget within the network's authorized
 issuance. Cooperative protection includes any eligible archival service.
-Its budget, consensus and other allocations share one overall limit. An accepted proof
+Its budget, consensus and other allocations share one overall limit.
+An accepted proof
 can earn credit once across all services. Neither fee burns nor treasury
 balances authorize extra issuance.
 
@@ -99,6 +100,14 @@ Credit only the difference once all overlapping cycles are resolved.
 Apply the specified integer rounding without awarding a residual to
 the last beneficiary. Unallocated budget expires. No future interval
 can claim it or draw again on an earlier authorization.
+
+The [work scheduler](../spec/adr-0019-protection-work.md#from-a-finalized-block-to-a-paid-service)
+can shift future assignments and weights toward overdue audits, missing
+replicas or proof backlogs. Use finalized evidence and versioned limits.
+The five services share one protection pool. They have no fixed entitlement
+to a percentage of issuance. Unused capacity and waiting time earn zero.
+An aggregate proof retains the identities of its component tasks, so
+the same execution cannot earn an additional credit through aggregation.
 
 The reference [budget split](../../include/economics/ProtectionWorkType.hpp)
 reserves at least 60% for consensus and its

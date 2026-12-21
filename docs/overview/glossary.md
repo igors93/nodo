@@ -10,6 +10,11 @@
 | Validator | An active set member. The development runtime uses BLS consensus keys and separate Ed25519 peer identities. V1 specifies Ed25519 consensus signatures. |
 | Proof of Protection | [Proposed native accounting](../spec/adr-0018-cooperative-protection.md) for useful, verified work on Nodo. BFT determines finality. |
 | Protector | A participant contributing confirmed work under user-selected resource limits. Basic participation requires no initial balance or validator stake. |
+| Protection assignment | A request for a specific [service](../spec/adr-0019-protection-work.md) with a purpose, input commitments, deadline, evidence requirement and maximum credit. |
+| Historical audit | Independent replay of a specified range from authenticated state under the rules in effect at each height. |
+| Execution proof | Evidence that a specified computation maps committed inputs to outputs. Payment also requires an authorized assignment and coverage. |
+| Retrievability | The ability to recover committed data under stated assumptions. Nodo also requires independent restore tests. |
+| Data availability sampling | Checking a subset of published shares to gain probabilistic evidence about availability during a specified window. |
 | Protection cycle | An individual period of 3,600 seconds of verified service in finalized time. Each hour must qualify independently. |
 | Protection slice | A short shared interval for measuring work and distributing one bounded allocation among eligible cycles. |
 | Redistribution | A supplement to the qualified participants in the original slice when another cycle fails to complete. With no qualifiers, the allocation expires unissued. |

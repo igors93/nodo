@@ -12,6 +12,37 @@ a protection session or pay these rewards. The fixed-function
 [ADR 0018](../spec/adr-0018-cooperative-protection.md) records the decisions,
 the proposed accounting and the open verification requirements.
 
+## What would my computer calculate?
+
+Imagine a new node needs to recover a year of history. First it needs
+the original data. Then it needs to verify how that history produced
+the balances it sees today. A protector can help with a small part of
+either job. The following services are listed in development priority
+order. [ADR 0019](../spec/adr-0019-protection-work.md) specifies the
+evidence required for each.
+
+| Service | What the computer does | Main resources |
+| --- | --- | --- |
+| Preserve and retrieve history | Answer challenges for assigned pieces and serve data for independent recovery tests. | Disk and network, with a separate custody agreement |
+| Repair redundancy | Generate requested recovery fragments or reconstruct missing bytes. Check the result against the original segment. | CPU, memory and network |
+| Audit finalized history | Replay an assigned range, checking signatures, finality, transfers, supply, rewards and state commitments. | CPU and bounded working memory |
+| Prove execution | Produce a verifiable proof for a batch or combine proofs for adjacent batches. | CPU or accelerator, subject to benchmarks |
+| Sample availability | Request small, randomly selected parts of newly published data and check their inclusion proofs. | Network and modest memory |
+
+For example, a worker could start from the authenticated state at
+height 100,000 and execute blocks 100,001 through 101,000. It checks
+that every debit, credit, burn and new coin has a valid origin and
+that each block reproduces the recorded state. A smaller machine could
+take a shorter range. Returning the known final hash earns nothing.
+The network needs independent evidence of the specific work assigned.
+
+The plan keeps a recurring schedule of audits and recovery tests.
+New blocks add data to check. Older segments can become overdue for
+review or lose a replica. Even without new transactions, a computer
+could help restore a missing fragment or verify an aging checkpoint.
+The network requests additional copies only when they serve a defined
+purpose. Repeating a finished task does not earn another payment.
+
 ## Starting a session
 
 The planned client lets a user create or select a payout address, choose
@@ -26,7 +57,8 @@ assignments when they can run the relevant tasks and meet their deadlines.
 - Choose a schedule, a low-impact gaming profile or an idle profile.
   Automatic changes stay inside the user's limits. Show unsupported
   controls before starting a task.
-- Show the confirmed start, progress toward the next full hour, accepted
+- Show when the client is waiting for work, the confirmed start,
+  progress toward the next full hour, accepted
   and rejected work, provisional estimates, credits and redistributions.
   Before stopping, show how much of the current hour would be lost.
 
@@ -91,12 +123,17 @@ coins. The estimates for D and E never entered their spendable balances.
 
 ## What the network needs
 
-The first priority is useful work for Nodo itself. Proposed tasks include
-checking assigned history or snapshot data, verifying integrity, responding
-to availability and retrieval challenges, and reconstructing missing data.
-Each task needs a reviewed proof of the specific service before it can earn
-credit. A signed statement that a machine checked a block cannot establish
-that the work took place. The CPU-only path is a release requirement.
+The client selects compatible assignments within the user's limits.
+The network checks for enough useful work and verification capacity
+before each new hour. If more machines volunteer than needed, waiting
+machines can save power. Waiting earns no credit and starts no clock.
+The CPU-only path remains a release requirement.
+
+If a task disappears during an hour, the network should offer another
+compatible task. The client must distinguish a network shortfall from
+a voluntary stop. Time without verified service cannot complete an
+hour. Earlier completed hours stay earned. How to limit the loss of
+partial hours caused by shortages remains an open design question.
 
 [Archival custody](../spec/adr-0014-bounded-storage-and-proof-of-archival.md)
 can require a separate bond and long-term commitments. An hourly credit
