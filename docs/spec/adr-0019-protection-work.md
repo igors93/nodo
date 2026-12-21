@@ -7,6 +7,13 @@ and payment. [ADR 0014](adr-0014-bounded-storage-and-proof-of-archival.md)
 governs custody and recovery. This decision changes no V1 bytes, validator
 duties, spending rights or deletion rules.
 
+The [successor profile](cooperative-protection.md) fixes clock,
+admission, evidence, funding and settlement for Phase 1. Its
+[service catalogue](protection-services.md) specifies each underlying
+need, renewal, cancellation, evidence predicate and limit. Use those
+rules for conformance. Examples of larger ranges and candidate proof
+systems below remain qualification work.
+
 ## Decision
 
 Keep the chain independently verifiable and recoverable as its history
@@ -190,16 +197,18 @@ same transfer cannot authorize a credit on their own.
 
 ## When more computers volunteer than the network needs
 
-Before admitting **each** hour, check that useful assignments and
-verification capacity are expected to cover it. Give waiting clients a
-clear status and allow them to remain idle. Respect user limits even
+Before admitting **each** hour, reserve compatible demand and verification
+capacity for every slice under the [admission rules](cooperative-protection.md#admission-before-every-hour).
+Give waiting clients a clear status and allow them to remain idle.
+Respect user limits even
 during a shortage of workers. Idle capacity, unnecessary repetitions,
 invented traffic and synthetic calculations earn zero. A client may
 perform local safety checks without consuming the protection budget.
 
-If demand disappears mid-cycle, offer another eligible task within the
-participant's limits. Record a network shortfall separately from a user
-departure. Never fabricate coverage, impose a penalty or revoke a completed
+If demand disappears before an assigned slot opens, try a replacement
+within the participant's limits through opening. Once open, only the
+existing assignments can cover it. Record a network shortfall separately
+from a user departure. Never fabricate coverage, impose a penalty or revoke a completed
 hour. Under ADR 0018 an uncovered hour cannot qualify. Before activation,
 test the admission rule and publish how the network limits involuntary
 loss of partial hours. A reconnect window cannot turn idle time into work.

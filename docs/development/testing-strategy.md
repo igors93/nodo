@@ -87,6 +87,14 @@ regression check and measure process memory separately on each platform.
 
 ## Proposed protection workloads
 
+For the [Phase 1 reference profile](../spec/cooperative-protection.md)
+run `python -B scripts/verify_protection_vectors.py -v`. This check reads
+the [fixed expectations](../spec/protection-vectors.json), verifies the
+published parameters and recomputes clocks, eligibility, allocation and
+capacity. The [worked examples](../spec/protection-vectors.md) explain the
+units and the separation between evidence fixtures and real proofs.
+Keep the checker independent of the node and any future vector generator.
+
 These are future trials for [ADR 0019](../spec/adr-0019-protection-work.md)
 and roadmap 6.4–6.5. The existing block benchmark does not exercise them.
 Use the following illustrative mixes of requested work to compare resource

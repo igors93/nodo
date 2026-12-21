@@ -252,6 +252,7 @@ jobs:
       - name: Test the documentation checks
         run: |
           python3 scripts/test_documentation.py
+          python3 scripts/verify_protection_vectors.py
           python3 scripts/test_ci_native.py
           python3 scripts/test_fuzz_coverage.py
       - name: Check local Markdown links

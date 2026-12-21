@@ -19,8 +19,9 @@ defines open participation and payment by complete individual hours.
 [ADR 0019](spec/adr-0019-protection-work.md) specifies the five
 services, their evidence and how finalized history creates demand.
 The [participant guide](overview/proof-of-protection.md) explains the
-work and the 8h59 example. The new requirements are open. Items
-1.18, 2.14, 3.21 and 5.11 prepare the isolated successor. Items 6.4,
+work and the 8h59 example. Item 1.18 fixes the
+[reference rules](spec/cooperative-protection.md). Items 2.14, 3.21
+and 5.11 remain open for the isolated successor. Items 6.4,
 6.9 and 6.11 implement and audit the economic rules. Items 7.1 and 8.8
 cover migration and the client. Repeat qualification in 9A–10. Preserve
 completed V1 work and historical replay. No V1 wire or reward change is
@@ -568,7 +569,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   No V1 message requests a snapshot page yet. 5.3 must add that request
   within the closed message registry or through a new version.
 
-- [ ] **1.18 · Critical · Review the cooperative protection rules.**
+- [x] **1.18 · Critical · Review the cooperative protection rules.**
   Turn [ADR 0018](spec/adr-0018-cooperative-protection.md) and
   [ADR 0019](spec/adr-0019-protection-work.md) into a testable
   successor specification. Freeze individual 3,600-second cycles, service
@@ -582,6 +583,18 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and treatment of a network shortfall without fabricated coverage. Review
   what each proof establishes and prevent duplicate demand. Depends on
   1.7–1.12 and 1.17. Keep V1 closed.
+
+  *Completed for Phase 1 design only.* The [reference profile](spec/cooperative-protection.md)
+  fixes 60 consecutive one-minute slices per individual hour,
+  admission and renewal, exact evidence windows, redistribution,
+  fractional carry and bounded settlement. The [service catalogue](spec/protection-services.md)
+  identifies each underlying need, its lifetime, replacements and the
+  limits of each proof. The [worked cases](spec/protection-vectors.md)
+  and [55 fixed vectors](spec/protection-vectors.json) have an
+  [independent checker](../scripts/verify_protection_vectors.py) in CI.
+  The review identified a benefit from related participants leaving
+  early below target. Keep live payments disabled pending 6.4–6.5,
+  6.9 for custody and 6.11–6.14. Funding and genesis remain open in 1.19.
 
 - [ ] **1.19 · Critical · Specify successor funding and genesis.**
   Publish normative vectors for [ADR 0020](spec/adr-0020-genesis-and-monetary-policy.md).
@@ -1703,7 +1716,7 @@ treasury issuance and validator accountability rules.
 
 - [ ] **6.4 · Critical · Prove useful service independently of validator status.**
   Rebuild validator scores from 1.14 participation under the original
-  rules. For cooperative protection implement the 1.18 task registry
+  rules. For cooperative protection implement the [1.18 task registry](spec/protection-services.md)
   and verifiers on the isolated successor. Qualify at least one useful
   CPU-only task on a modest machine without an archive. Document what
   the proof establishes, benchmark creation and verification and publish
@@ -1801,7 +1814,8 @@ treasury issuance and validator accountability rules.
   Test saturated penalties, repeated evidence, partial lots, rotation, reload and peer import. Depends on 3.16, 3.18, 4.14 and 6.3. Blocks the Phase 6 supply gate.
 
 - [ ] **6.11 · Critical · Settle cooperative protection by complete individual hours.**
-  Implement [ADR 0018](spec/adr-0018-cooperative-protection.md) under a
+  Implement the [1.18 rules](spec/cooperative-protection.md) and reproduce
+  the [worked cases](spec/protection-vectors.md) under a
   separate native successor profile with test assets. Depends on 1.18,
   2.14, 3.21, 4.8, 4.15, 5.11, 6.1–6.4 and 6.6. Include 6.9 for custody.
   No legacy grant, fee split, archival calculator or VM event can authorize

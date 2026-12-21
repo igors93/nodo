@@ -1,9 +1,9 @@
 # ADR 0018 — Cooperative protection and complete hours
 
 **Status.** Product decision for the successor to the fixed-function
-[V1 rules](protocol-v1.md). The accounting below is a proposed design
-for independent review and testing. No live payouts, new wire types,
-parameter values or production activation are authorized by this document.
+[V1 rules](protocol-v1.md). The [successor specification](cooperative-protection.md)
+freezes the Phase 1 reference parameters and [worked vectors](protection-vectors.md).
+No live payouts, new V1 wire types or production activation are authorized.
 See [Proof of Protection](../overview/proof-of-protection.md) for the
 participant experience, [ADR 0019](adr-0019-protection-work.md) for
 service evidence and [the roadmap](../roadmap.md) for release gates.
@@ -68,11 +68,13 @@ zero-balance participants without waiving ordinary transaction fees.
 ## Time and eligibility
 
 Use [authenticated BFT time](adr-0006-bft-time.md) from finalized headers.
-Use half-open intervals throughout. An example profile divides network
-time into aligned slices of 60 seconds. The reviewed profile must fix a
-positive slice length `q` dividing 3,600, its origin, the proof inclusion
-and dispute window `G`, and a bound on settlement work and delay. A
-slice is an accounting unit. Several slices can share one proof or block.
+Use half-open service intervals. The [reference profile](cooperative-protection.md#parameters)
+aligns `q = 60` seconds to the genesis timestamp. It requires an opening
+and answer seal inside the slice, delivery by 60 seconds after its end
+and final dispute closure at `G = 120` seconds after its end. Both
+deadlines include equality. A batch retains the evidence for each slice.
+The mandatory settlement queue drains at most 64 entries per finalized
+block and guarantees service within 60 such blocks of readiness.
 
 1. A finalized admission identifies a session and the first agreed slice
    boundary `a` at or after admission. Show this start and the next
@@ -102,7 +104,7 @@ slice is an accounting unit. Several slices can share one proof or block.
    disqualifies the incomplete cycle. Start again from a fresh boundary.
 5. Finalize work for slice `[s, s+q)` at its published evidence cutoff
    `s+q+G`, using only timely finalized records, including agreed dispute
-   outcomes. In this proposal include records at the cutoff before
+   outcomes. Include records at the cutoff before
    processing expiry. If the clock skips the cutoff, close against the
    last eligible evidence. Reject later submissions for that slice.
    A participant can qualify at the end of a full hour once its evidence
@@ -114,7 +116,7 @@ computing the pool of its original slices. Invalid, duplicate, late or
 uncovered work never enters that pool. Unrelated participants joining
 after a slice cannot acquire any share of it.
 
-## Proposed accounting
+## Reference accounting
 
 ### One bounded pool per slice
 
@@ -253,9 +255,9 @@ identifiers, tests and replay behavior. V1 issues to its treasury as
 specified. A separate successor devnet with test assets must establish
 the design before [V2 qualification](adr-0017-programmable-l1.md).
 
-Before accepting the proposed accounting, publish the task proofs,
-admission and coverage rules, clock and deadline vectors, numerical
-budgets, integer ranges and resource bounds. Independently test assignment
+Before activating the reference accounting, qualify the actual service
+proofs, codecs, budget controls and recovery paths against the published
+rules and bounds. Independently test assignment
 fairness, censorship, selective exits, collusion, splitting work among
 keys and rounding. In particular, incomplete work can increase `P` below
 target. Quantify whether related participants could unfairly direct that

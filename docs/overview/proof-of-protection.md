@@ -10,7 +10,10 @@ has validator reward records and an archival prototype. It cannot start
 a protection session or pay these rewards. The fixed-function
 [V1 profile](../spec/protocol-v1.md) remains unchanged.
 [ADR 0018](../spec/adr-0018-cooperative-protection.md) records the decisions,
-the proposed accounting and the open verification requirements.
+the accounting and the open verification requirements. The
+[reference specification](../spec/cooperative-protection.md) fixes the
+test limits. [Worked cases](../spec/protection-vectors.md) show the results
+for incomplete hours, overlapping sessions and changes of rules.
 
 ## What would my computer calculate?
 
@@ -76,6 +79,13 @@ starts at the confirmed start and repeats every **3,600 seconds of
 verified coverage**. A session starting at 10:20 completes its first hour
 at 11:20. Changing resource limits preserves progress while coverage
 continues. Every hour has to qualify separately.
+
+In the test profile, the network reserves useful work for all 60 minutes
+before admitting an hour. Each minute needs its own timely evidence.
+The final answer may arrive up to 60 seconds after the minute ends if
+the worker committed it in time. Challenges close 120 seconds after
+that minute ends. The client shows coverage, eligibility and payment
+separately. A completed hour can still be awaiting proof verification.
 
 | Verified session length before stopping | Complete hours | Treatment of the remainder |
 | --- | ---: | --- |
@@ -149,11 +159,11 @@ before each new hour. If more machines volunteer than needed, waiting
 machines can save power. Waiting earns no credit and starts no clock.
 The CPU-only path remains a release requirement.
 
-If a task disappears during an hour, the network should offer another
-compatible task. The client must distinguish a network shortfall from
-a voluntary stop. Time without verified service cannot complete an
-hour. Earlier completed hours stay earned. How to limit the loss of
-partial hours caused by shortages remains an open design question.
+If a reserved task disappears, the scheduler tries a compatible
+replacement until that minute opens. A genuine gap ends eligibility for
+the affected hour. The client distinguishes a network shortfall from
+a voluntary stop. Neither creates debt. Earlier completed hours stay
+earned. Testing must measure how often involuntary gaps occur.
 
 [Archival custody](../spec/adr-0014-bounded-storage-and-proof-of-archival.md)
 can require a separate bond and long-term commitments. An hourly credit

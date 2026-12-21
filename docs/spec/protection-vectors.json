@@ -1,0 +1,264 @@
+{
+  "timing": [
+    {"name":"last-opening-second", "events":[19,40,45,null,180], "refutes":false, "expected":"ACCEPT"},
+    {"name":"opening-skipped", "events":[20,null,null,null,180], "refutes":false, "expected":"NO_OPEN"},
+    {"name":"jump-over-slice", "events":[null,null,null,null,86400], "refutes":false, "expected":"NO_OPEN"},
+    {"name":"early-seal", "events":[0,39,90,null,180], "refutes":false, "expected":"NO_SEAL"},
+    {"name":"last-seal-second", "events":[0,59,64,null,180], "refutes":false, "expected":"ACCEPT"},
+    {"name":"seal-at-end", "events":[0,60,90,null,180], "refutes":false, "expected":"NO_SEAL"},
+    {"name":"no-late-backfill", "events":[0,null,120,null,180], "refutes":false, "expected":"NO_SEAL"},
+    {"name":"same-height-reveal", "events":[0,40,40,null,180], "refutes":false, "expected":"NO_DELIVERY"},
+    {"name":"at-delivery-cutoff", "events":[0,40,120,null,180], "refutes":false, "expected":"ACCEPT"},
+    {"name":"past-delivery-cutoff", "events":[0,40,121,null,180], "refutes":false, "expected":"NO_DELIVERY"},
+    {"name":"pending-dispute-window", "events":[0,40,120,null,179], "refutes":false, "expected":"PENDING"},
+    {"name":"refute-at-cutoff", "events":[0,40,120,180,180], "refutes":true, "expected":"REFUTED"},
+    {"name":"late-refutation", "events":[0,40,120,181,181], "refutes":true, "expected":"ACCEPT"},
+    {"name":"unfounded-contest", "events":[0,40,120,180,180], "refutes":false, "expected":"ACCEPT"},
+    {"name":"same-height-contest", "events":[0,40,120,120,180], "refutes":true, "expected":"ACCEPT"},
+    {"name":"jump-closed-with-evidence", "events":[0,40,120,null,7200], "refutes":false, "expected":"ACCEPT"},
+    {"name":"jump-closed-without-evidence", "events":[0,40,7200,null,7200], "refutes":false, "expected":"NO_DELIVERY"}
+  ],
+  "policies": [
+    {"name":"first-reservation-before", "reserved":86399, "assigned":86399, "trigger":7180, "expected":[5,100,5]},
+    {"name":"old-slot-new-assignment", "reserved":86399, "assigned":86401, "trigger":7180, "expected":[5,100,5]},
+    {"name":"new-slot-at-activation", "reserved":86401, "assigned":86401, "trigger":7180, "expected":[7,80,8]},
+    {"name":"old-proof-after-upgrade", "reserved":86400, "assigned":86400, "trigger":7140, "expected":[10,100,10]},
+    {"name":"new-overdue-task", "reserved":86401, "assigned":86401, "trigger":7140, "expected":[14,80,17]}
+  ],
+  "cycles": [
+    {
+      "name": "stop-at-admission",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 0, "weight": 100, "gaps": []}
+      ],
+      "expected": {"A": [0, 0, 0, 0, 0]},
+      "pools": [0, 0, 0]
+    },
+    {
+      "name": "fifteen-minutes-alone",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 900, "weight": 40, "gaps": []}
+      ],
+      "expected": {"A": [0, 0, 0, 0, 0]},
+      "pools": [1500, 600, 150000]
+    },
+    {
+      "name": "stop-at-3599",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3599, "weight": 100, "gaps": []}
+      ],
+      "expected": {"A": [0, 0, 0, 0, 0]},
+      "pools": [5900, 5900, 590000]
+    },
+    {
+      "name": "stop-at-3600",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3600, "weight": 100, "gaps": []}
+      ],
+      "expected": {"A": [1, 600000, 0, 6000, 0]},
+      "pools": [6000, 6000, 0]
+    },
+    {
+      "name": "stop-at-3601",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3601, "weight": 100, "gaps": []}
+      ],
+      "expected": {"A": [1, 600000, 0, 6000, 0]},
+      "pools": [6000, 6000, 0]
+    },
+    {
+      "name": "stop-at-7199",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 7199, "weight": 100, "gaps": []}
+      ],
+      "expected": {"A": [1, 600000, 0, 6000, 0]},
+      "pools": [11900, 11900, 590000]
+    },
+    {
+      "name": "stop-at-7200",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 7200, "weight": 100, "gaps": []}
+      ],
+      "expected": {"A": [2, 1200000, 0, 12000, 0]},
+      "pools": [12000, 12000, 0]
+    },
+    {
+      "name": "eight-hours-fifty-nine-minutes",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 32340, "weight": 100, "gaps": []}
+      ],
+      "expected": {"A": [8, 4800000, 0, 48000, 0]},
+      "pools": [53900, 53900, 590000]
+    },
+    {
+      "name": "admission-rounded-forward",
+      "entries": [
+        {"id": "A", "admit": 1, "stop": 3600, "weight": 100, "gaps": []}
+      ],
+      "expected": {"A": [0, 0, 0, 0, 0]},
+      "pools": [5900, 5900, 590000]
+    },
+    {
+      "name": "single-worker-below-target",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3600, "weight": 10, "gaps": []}
+      ],
+      "expected": {"A": [1, 60000, 0, 600, 0]},
+      "pools": [6000, 600, 540000]
+    },
+    {
+      "name": "departure-below-target",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3600, "weight": 40, "gaps": []},
+        {"id": "B", "admit": 0, "stop": 3540, "weight": 20, "gaps": []}
+      ],
+      "expected": {
+        "A": [1, 240000, 118000, 3580, 0],
+        "B": [0, 0, 0, 0, 0]
+      },
+      "pools": [6000, 3580, 242000]
+    },
+    {
+      "name": "staggered-forfeiture",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3600, "weight": 40, "gaps": []},
+        {"id": "B", "admit": 1800, "stop": 5340, "weight": 60, "gaps": []}
+      ],
+      "expected": {
+        "A": [1, 240000, 180000, 4200, 0],
+        "B": [0, 0, 0, 0, 0]
+      },
+      "pools": [8900, 5940, 470000]
+    },
+    {
+      "name": "no-share-for-later-arrival",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3540, "weight": 40, "gaps": []},
+        {"id": "B", "admit": 3540, "stop": 7140, "weight": 60, "gaps": []}
+      ],
+      "expected": {
+        "A": [0, 0, 0, 0, 0],
+        "B": [1, 360000, 0, 3600, 0]
+      },
+      "pools": [11900, 5960, 830000]
+    },
+    {
+      "name": "nonaligned-staggered-starts",
+      "entries": [
+        {"id": "A", "admit": 1, "stop": 3660, "weight": 50, "gaps": []},
+        {"id": "B", "admit": 1741, "stop": 5400, "weight": 100, "gaps": []}
+      ],
+      "expected": {
+        "A": [1, 248323, 0, 2483, 23],
+        "B": [1, 496646, 0, 4966, 46]
+      },
+      "pools": [8900, 7450, 145031]
+    },
+    {
+      "name": "five-workers-two-departures",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3600, "weight": 40, "gaps": []},
+        {"id": "B", "admit": 0, "stop": 3600, "weight": 25, "gaps": []},
+        {"id": "C", "admit": 0, "stop": 3600, "weight": 15, "gaps": []},
+        {"id": "D", "admit": 0, "stop": 3540, "weight": 10, "gaps": []},
+        {"id": "E", "admit": 0, "stop": 3540, "weight": 10, "gaps": []}
+      ],
+      "expected": {
+        "A": [1, 240000, 59000, 2990, 0],
+        "B": [1, 150000, 36875, 1868, 75],
+        "C": [1, 90000, 22125, 1121, 25],
+        "D": [0, 0, 0, 0, 0],
+        "E": [0, 0, 0, 0, 0]
+      },
+      "pools": [6000, 5980, 2000]
+    },
+    {
+      "name": "unequal-weights-above-target",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3600, "weight": 75, "gaps": []},
+        {"id": "B", "admit": 0, "stop": 3600, "weight": 50, "gaps": []}
+      ],
+      "expected": {
+        "A": [1, 360000, 0, 3600, 0],
+        "B": [1, 240000, 0, 2400, 0]
+      },
+      "pools": [6000, 6000, 0]
+    },
+    {
+      "name": "thirds-per-slice",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3600, "weight": 40, "gaps": []},
+        {"id": "B", "admit": 0, "stop": 3600, "weight": 40, "gaps": []},
+        {"id": "C", "admit": 0, "stop": 3600, "weight": 40, "gaps": []}
+      ],
+      "expected": {
+        "A": [1, 199980, 0, 1999, 80],
+        "B": [1, 199980, 0, 1999, 80],
+        "C": [1, 199980, 0, 1999, 80]
+      },
+      "pools": [6000, 6000, 60]
+    },
+    {
+      "name": "thirds-carry-across-hours",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 7200, "weight": 40, "gaps": []},
+        {"id": "B", "admit": 0, "stop": 7200, "weight": 40, "gaps": []},
+        {"id": "C", "admit": 0, "stop": 7200, "weight": 40, "gaps": []}
+      ],
+      "expected": {
+        "A": [2, 399960, 0, 3999, 60],
+        "B": [2, 399960, 0, 3999, 60],
+        "C": [2, 399960, 0, 3999, 60]
+      },
+      "pools": [12000, 12000, 120]
+    },
+    {
+      "name": "supplement-as-difference-of-floors",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3600, "weight": 20, "gaps": []},
+        {"id": "B", "admit": 0, "stop": 3600, "weight": 40, "gaps": []},
+        {"id": "C", "admit": 0, "stop": 3540, "weight": 60, "gaps": []}
+      ],
+      "expected": {
+        "A": [1, 100294, 98353, 1986, 47],
+        "B": [1, 200647, 196647, 3972, 94],
+        "C": [0, 0, 0, 0, 0]
+      },
+      "pools": [6000, 5960, 4059]
+    },
+    {
+      "name": "skipped-slot-no-coverage",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3600, "weight": 100, "gaps": [58]}
+      ],
+      "expected": {"A": [0, 0, 0, 0, 0]},
+      "pools": [5900, 5900, 590000]
+    },
+    {
+      "name": "skipped-slot-only-one-worker-qualifies",
+      "entries": [
+        {"id": "A", "admit": 0, "stop": 3600, "weight": 40, "gaps": [58]},
+        {"id": "B", "admit": 0, "stop": 3600, "weight": 60, "gaps": []}
+      ],
+      "expected": {
+        "A": [0, 0, 0, 0, 0],
+        "B": [1, 360000, 236000, 5960, 0]
+      },
+      "pools": [6000, 5960, 4000]
+    }
+  ],
+  "budgets": [
+    {"year": 1, "slot": 0, "expected": [68493150, 54794520, 13698630]},
+    {"year": 1, "slot": 1, "expected": [68493151, 54794521, 13698630]},
+    {"year": 1, "slot": 60, "expected": [68493150, 54794521, 13698630]},
+    {"year": 1, "slot": 525599, "expected": [68493151, 54794521, 13698631]},
+    {"year": 2, "slot": 0, "expected": [62785388, 50228310, 12557077]},
+    {"year": 2, "slot": 525599, "expected": [62785389, 50228311, 12557078]},
+    {"year": 10, "slot": 0, "expected": [17123287, 13698630, 3424657]},
+    {"year": 10, "slot": 525599, "expected": [17123288, 13698631, 3424658]},
+    {"year": 11, "slot": 0, "expected": [11415525, 9132420, 2283105]},
+    {"year": 11, "slot": 525599, "expected": [11415526, 9132421, 2283106]},
+    {"year": 12, "slot": 0, "expected": [11415525, 9132420, 2283105]},
+    {"year": 12, "slot": 525599, "expected": [11415526, 9132421, 2283106]}
+  ]
+}
