@@ -64,6 +64,8 @@ public:
   // Reuse the verified ledger on restore instead of decoding a second copy.
   std::optional<ProtocolExecutionState>
   verifiedExecutionState(const config::GenesisConfig *genesis = nullptr) const;
+  // Per-thread count of actual domain restores for checkpoint regression tests.
+  static std::uint64_t stateRestorationsForTesting() noexcept;
 
   // H("SNAPSHOT", encode()).
   crypto::Hash256 digest() const;

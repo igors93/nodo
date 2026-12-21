@@ -51,8 +51,8 @@ inline node::EpochCheckpoint fixtureEpoch(const core::BlockHeader &header,
 // A signed localnet checkpoint fixture for tests that exercise a large
 // absolute height without materializing the preceding chain. It goes through
 // the same proof, header and snapshot verification as local installation.
-inline core::AuthenticatedCheckpointHeader authenticatedHeader(std::uint64_t height) {
-  const auto genesis = config::GenesisRegistry::get("localnet").genesis();
+inline core::AuthenticatedCheckpointHeader authenticatedHeader(
+    std::uint64_t height, const config::GenesisConfig &genesis) {
   const auto parameters = config::HistoryParameters::developmentLocal();
   if (!parameters.isCheckpointHeight(height)) {
     throw std::invalid_argument("Fixture height must match the localnet checkpoint schedule.");
@@ -109,6 +109,10 @@ inline core::AuthenticatedCheckpointHeader authenticatedHeader(std::uint64_t hei
   return node::AuthenticatedReplayBase::verify(
       genesis, {height, checkpoint.checkpointId()}, checkpoint, snapshot.encode(),
       header.timestamp, header)->header();
+}
+
+inline core::AuthenticatedCheckpointHeader authenticatedHeader(std::uint64_t height) {
+  return authenticatedHeader(height, config::GenesisRegistry::get("localnet").genesis());
 }
 
 } // namespace nodo::test

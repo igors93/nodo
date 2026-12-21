@@ -35,10 +35,19 @@ struct CheckpointCreationResult {
   std::optional<FinalizedStateCheckpoint> checkpoint;
 };
 
-struct CheckpointArtifacts {
-  FinalizedStateCheckpoint checkpoint;
-  std::vector<unsigned char> snapshotBytes;
-  std::vector<archive::ArchiveSegmentCommitment> newSegments;
+// Only build() can bind a verified checkpoint to its canonical snapshot.
+// Keep both immutable through publication, including idempotent retries.
+class CheckpointArtifacts {
+public:
+  const FinalizedStateCheckpoint checkpoint;
+  const std::vector<unsigned char> snapshotBytes;
+  const std::vector<archive::ArchiveSegmentCommitment> newSegments;
+
+private:
+  friend class CheckpointService;
+  CheckpointArtifacts(FinalizedStateCheckpoint verified,
+                      std::vector<unsigned char> bytes,
+                      std::vector<archive::ArchiveSegmentCommitment> segments);
 };
 
 struct CheckpointBackfillResult {
@@ -81,9 +90,10 @@ public:
         const AuthenticatedReplayBase *base = nullptr,
         ArchiveFrontier *cursor = nullptr);
 
-  // Publish the checkpoint only after its segments and snapshot. Later
-  // retention transactions may retire the snapshot independently.
+  // Publish after the segments and snapshot, then check the actual files
+  // against the verified build, including the certificate retained on disk.
   static CheckpointCreationResult persist(const HistoryStore &store,
+                                          const config::GenesisConfig &genesisConfig,
                                           const CheckpointArtifacts &artifacts);
 
   // Called after a finalized block is durably stored. Never throws; a

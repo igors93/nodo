@@ -24,6 +24,11 @@ namespace nodo::node {
 
 namespace {
 
+CheckpointVerificationResult verifyCheckpointFiles(
+    const HistoryStore &store, const config::GenesisConfig &genesisConfig,
+    std::uint64_t height, const CheckpointArtifacts *localBuild,
+    std::optional<FinalizedStateCheckpoint> *publishedCheckpoint = nullptr);
+
 std::int64_t checkedMinimumFee(const config::GenesisConfig &genesisConfig) {
   const std::uint64_t raw =
       genesisConfig.networkParameters().minimumFeeRawUnits();
@@ -70,6 +75,12 @@ void verifyReplayedCheckpoint(const HistoryStore &history,
 }
 
 } // namespace
+
+CheckpointArtifacts::CheckpointArtifacts(
+    FinalizedStateCheckpoint verified, std::vector<unsigned char> bytes,
+    std::vector<archive::ArchiveSegmentCommitment> segments)
+    : checkpoint(std::move(verified)), snapshotBytes(std::move(bytes)),
+      newSegments(std::move(segments)) {}
 
 std::string checkpointCreationStatusToString(CheckpointCreationStatus status) {
   switch (status) {
@@ -144,7 +155,7 @@ CheckpointArtifacts CheckpointService::build(
   const auto budget = ScopedCheckpointExportLimit::budget(parameters.maxSnapshotBytes());
   (void)requiresSnapshotFragments(executionTrees(execution), budget);
 
-  CheckpointArtifacts artifacts;
+  std::vector<archive::ArchiveSegmentCommitment> newSegments;
   const auto sealed = parameters.sealedSegmentCount(height);
   auto frontier = cursor ? *cursor : base ? base->archive() : ArchiveFrontier{};
   if (frontier.count() > sealed)
@@ -156,7 +167,7 @@ CheckpointArtifacts CheckpointService::build(
       const archive::ArchiveSegmentIndex built =
           archive::ArchiveSegmentBuilder::build(parameters, network.chainId(),
                                                 index, blockSource);
-      artifacts.newSegments.push_back(built.commitment());
+      newSegments.push_back(built.commitment());
       stored = built.commitment();
     }
     if (!stored->matchesParameters(parameters) ||
@@ -171,13 +182,9 @@ CheckpointArtifacts CheckpointService::build(
   const FullProtocolStateSnapshot snapshot =
       FullProtocolStateSnapshot::fromReplayState(
           genesisConfig, height, blockHash, blockTimestamp, replayState, epoch, frontier);
-  artifacts.snapshotBytes = snapshot.encode();
-  if (artifacts.snapshotBytes.size() > budget)
+  auto snapshotBytes = snapshot.encode();
+  if (snapshotBytes.size() > budget)
     throw SnapshotCapacityExceeded("Checkpoint exceeds the local snapshot budget.");
-  if (!snapshot.state().verifiesProtocolStateRoot(&genesisConfig)) {
-    throw std::logic_error(
-        "Local protocol state does not reproduce the finalized state root.");
-  }
 
   FinalizedStateCheckpointFields fields;
   fields.networkName = network.networkName();
@@ -203,7 +210,7 @@ CheckpointArtifacts CheckpointService::build(
       snapshot.consensusWindow().setAt(height + 1).validatorSetRoot();
   fields.consensusContextDigest = snapshot.consensusContextDigest();
   fields.snapshotDigest = FullProtocolStateSnapshot::digestOfEncoding(
-      artifacts.snapshotBytes, parameters.snapshotChunkBytes());
+      snapshotBytes, parameters.snapshotChunkBytes());
   fields.archiveSealedSegmentCount = sealed;
   fields.archiveIndexRoot = frontier.root();
   if (height > parameters.checkpointIntervalBlocks()) {
@@ -226,27 +233,36 @@ CheckpointArtifacts CheckpointService::build(
     fields.previousCheckpointId = previous->checkpointId();
   }
 
-  artifacts.checkpoint =
-      FinalizedStateCheckpoint(std::move(fields), quorumCertificate);
+  FinalizedStateCheckpoint checkpoint(std::move(fields), quorumCertificate);
   requireAccepted(FinalizedStateCheckpointVerifier::verifyIdentity(
-                      artifacts.checkpoint, genesisConfig, parameters),
+                      checkpoint, genesisConfig, parameters),
                   "identity verification");
+  // This verifies the decoded monetary ledger, stake and protocol root
+  // together with the consensus window and the snapshot commitment.
   requireAccepted(FullProtocolStateSnapshotVerifier::verifyAgainstCheckpoint(
-                      snapshot, artifacts.checkpoint, genesisConfig, parameters),
+                      snapshot, checkpoint, genesisConfig, parameters),
                   "snapshot verification");
   requireAccepted(FinalizedStateCheckpointVerifier::verifyCertificate(
-                      artifacts.checkpoint,
+                      checkpoint,
                       snapshot.consensusWindow().setAt(height),
                       crypto::ProtocolCryptoContext::fromNetworkName(
                           network.networkName())),
                   "certificate verification");
   if (cursor) *cursor = frontier;
-  return artifacts;
+  return CheckpointArtifacts(std::move(checkpoint), std::move(snapshotBytes),
+                             std::move(newSegments));
 }
 
 CheckpointCreationResult
 CheckpointService::persist(const HistoryStore &store,
+                           const config::GenesisConfig &genesisConfig,
                            const CheckpointArtifacts &artifacts) {
+  const auto parameters = config::HistoryParameters::forNetwork(
+      genesisConfig.networkParameters().networkName());
+  const auto identity = FinalizedStateCheckpointVerifier::verifyIdentity(
+      artifacts.checkpoint, genesisConfig, parameters);
+  if (!identity.isAccepted())
+    return creation(CheckpointCreationStatus::FAILED, identity.reason());
   for (const archive::ArchiveSegmentCommitment &commitment :
        artifacts.newSegments) {
     const HistoryWriteResult write = store.saveSegmentCommitment(commitment);
@@ -271,7 +287,6 @@ CheckpointService::persist(const HistoryStore &store,
   const HistoryWriteResult checkpoint =
       store.saveCheckpoint(artifacts.checkpoint);
   CheckpointCreationResult result;
-  result.checkpoint = artifacts.checkpoint;
   switch (checkpoint.status) {
   case HistoryWriteStatus::WRITTEN:
     result.status = CheckpointCreationStatus::CREATED;
@@ -287,6 +302,13 @@ CheckpointService::persist(const HistoryStore &store,
     break;
   }
   result.reason = checkpoint.reason;
+  if (checkpoint.stored()) {
+    const auto verified = verifyCheckpointFiles(
+        store, genesisConfig, height, &artifacts, &result.checkpoint);
+    if (!verified.isAccepted())
+      return creation(CheckpointCreationStatus::FAILED,
+                      "stored checkpoint failed local verification: " + verified.reason());
+  }
   return result;
 }
 
@@ -364,11 +386,10 @@ void CheckpointService::persistIntermediateCheckpoints(
       verifyReplayedCheckpoint(history, artifacts, replay, context);
       continue;
     }
-    const auto saved = persist(history, artifacts);
+    const auto saved = persist(history, genesis, artifacts);
     if (saved.status != CheckpointCreationStatus::CREATED &&
         saved.status != CheckpointCreationStatus::ALREADY_PRESENT)
       throw std::runtime_error("Intermediate checkpoint failed: " + saved.reason);
-    requireAccepted(verifyStored(directory, genesis, height), "batch recovery");
   }
 }
 
@@ -436,17 +457,7 @@ CheckpointService::onBlockFinalized(const NodeDataDirectoryConfig &directory,
               tip.previousHash(), tip.timestamp(), replay,
               record->quorumCertificate(), epoch, store, runtimeBlockSource(runtime),
               base.get(), &frontier);
-    CheckpointCreationResult result = persist(store, artifacts);
-    if (result.status == CheckpointCreationStatus::CREATED ||
-        result.status == CheckpointCreationStatus::ALREADY_PRESENT) {
-      const CheckpointVerificationResult verified =
-          verifyStored(directory, genesisConfig, tip.index());
-      if (!verified.isAccepted()) {
-        return creation(CheckpointCreationStatus::FAILED,
-                        "stored checkpoint failed local verification: " +
-                            verified.reason());
-      }
-    }
+    CheckpointCreationResult result = persist(store, genesisConfig, artifacts);
     if (result.status == CheckpointCreationStatus::CONFLICT) {
       utils::log(utils::LogLevel::ERR, "CheckpointService")
           << "conflicting checkpoint at height " << tip.index() << ": "
@@ -591,7 +602,7 @@ CheckpointBackfillResult CheckpointService::replayCheckpoints(
         ++result.existingCheckpoints;
         continue;
       }
-      const CheckpointCreationResult persisted = persist(store, artifacts);
+      const CheckpointCreationResult persisted = persist(store, genesisConfig, artifacts);
       if (persisted.status == CheckpointCreationStatus::CREATED) {
         ++result.createdCheckpoints;
       } else if (persisted.status == CheckpointCreationStatus::ALREADY_PRESENT) {
@@ -600,13 +611,6 @@ CheckpointBackfillResult CheckpointService::replayCheckpoints(
         result.reason = "checkpoint " + std::to_string(height) + " " +
                         checkpointCreationStatusToString(persisted.status) +
                         ": " + persisted.reason;
-        return result;
-      }
-      const CheckpointVerificationResult verified =
-          verifyStored(directory, genesisConfig, height);
-      if (!verified.isAccepted()) {
-        result.reason = "stored checkpoint " + std::to_string(height) +
-                        " failed verification: " + verified.reason();
         return result;
       }
     }
@@ -627,14 +631,22 @@ CheckpointVerificationResult
 CheckpointService::verifyStored(const NodeDataDirectoryConfig &directory,
                                 const config::GenesisConfig &genesisConfig,
                                 std::uint64_t height) {
+  return verifyCheckpointFiles(HistoryStore(directory), genesisConfig, height, nullptr);
+}
+
+namespace {
+
+CheckpointVerificationResult verifyCheckpointFiles(
+    const HistoryStore &store, const config::GenesisConfig &genesisConfig,
+    std::uint64_t height, const CheckpointArtifacts *localBuild,
+    std::optional<FinalizedStateCheckpoint> *publishedCheckpoint) {
   using Status = CheckpointVerificationStatus;
   try {
     const config::HistoryParameters parameters =
         config::HistoryParameters::forNetwork(
             genesisConfig.networkParameters().networkName());
-    const HistoryStore store(directory);
-    const std::optional<FinalizedStateCheckpoint> checkpoint =
-        store.loadCheckpoint(height);
+    const auto &directory = store.directory();
+    auto checkpoint = store.loadCheckpoint(height);
     if (!checkpoint) {
       return CheckpointVerificationResult::rejected(
           Status::MALFORMED, "no checkpoint is stored at this height");
@@ -645,22 +657,38 @@ CheckpointService::verifyStored(const NodeDataDirectoryConfig &directory,
     if (!identity.isAccepted()) {
       return identity;
     }
-    const std::optional<FullProtocolStateSnapshot> snapshot =
-        store.loadSnapshot(height, parameters.maxSnapshotBytes());
-    if (!snapshot) {
+    if (localBuild && checkpoint->encodeBody() != localBuild->checkpoint.encodeBody())
       return CheckpointVerificationResult::rejected(
-          Status::SNAPSHOT_DIGEST_MISMATCH,
-          "the checkpoint snapshot is missing");
+          Status::CONFLICT, "stored checkpoint differs from the verified local body");
+
+    FullProtocolStateSnapshot snapshot;
+    {
+      const auto bytes = store.loadSnapshotBytes(height, parameters.maxSnapshotBytes());
+      if (!bytes)
+        return CheckpointVerificationResult::rejected(
+            Status::SNAPSHOT_DIGEST_MISMATCH, "the checkpoint snapshot is missing");
+      if (localBuild && *bytes != localBuild->snapshotBytes)
+        return CheckpointVerificationResult::rejected(
+            Status::SNAPSHOT_DIGEST_MISMATCH, "stored snapshot differs from the verified local bytes");
+      snapshot = FullProtocolStateSnapshot::decode(*bytes, parameters.maxSnapshotBytes());
     }
-    CheckpointVerificationResult state =
-        FullProtocolStateSnapshotVerifier::verifyAgainstCheckpoint(
-            *snapshot, *checkpoint, genesisConfig, parameters);
-    if (!state.isAccepted()) {
-      return state;
+    if (snapshot.height() != height)
+      return CheckpointVerificationResult::rejected(
+          Status::MALFORMED, "Snapshot file name does not match its height.");
+
+    // The checkpoint ID excludes the QC. A different stored certificate
+    // must also match the epoch round and signer bitmap in the snapshot.
+    const bool sameProof =
+        localBuild && checkpoint->quorumCertificate().encode() ==
+                          localBuild->checkpoint.quorumCertificate().encode();
+    if (!sameProof) {
+      const auto state = FullProtocolStateSnapshotVerifier::verifyAgainstCheckpoint(
+          snapshot, *checkpoint, genesisConfig, parameters);
+      if (!state.isAccepted()) return state;
     }
     CheckpointVerificationResult certificate =
         FinalizedStateCheckpointVerifier::verifyCertificate(
-            *checkpoint, snapshot->consensusWindow().setAt(height),
+            *checkpoint, snapshot.consensusWindow().setAt(height),
             crypto::ProtocolCryptoContext::fromNetworkName(
                 genesisConfig.networkParameters().networkName()));
     if (!certificate.isAccepted()) {
@@ -698,7 +726,7 @@ CheckpointService::verifyStored(const NodeDataDirectoryConfig &directory,
       const CheckpointVerificationResult previousCertificate =
           FinalizedStateCheckpointVerifier::verifyCertificate(
               *previous,
-              snapshot->consensusWindow().setAt(fields.previousCheckpointHeight),
+              snapshot.consensusWindow().setAt(fields.previousCheckpointHeight),
               crypto::ProtocolCryptoContext::fromNetworkName(
                   genesisConfig.networkParameters().networkName()));
       if (!previousCertificate.isAccepted()) {
@@ -721,6 +749,7 @@ CheckpointService::verifyStored(const NodeDataDirectoryConfig &directory,
     if (frontier.root() != fields.archiveIndexRoot)
       return CheckpointVerificationResult::rejected(
           Status::MALFORMED, "local archive index does not match the checkpoint");
+    if (publishedCheckpoint) *publishedCheckpoint = std::move(checkpoint);
     return CheckpointVerificationResult::accepted();
   } catch (const std::exception &error) {
     return CheckpointVerificationResult::rejected(Status::MALFORMED,
@@ -728,4 +757,5 @@ CheckpointService::verifyStored(const NodeDataDirectoryConfig &directory,
   }
 }
 
+} // namespace
 } // namespace nodo::node

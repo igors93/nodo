@@ -157,8 +157,11 @@ private:
   }
 };
 
+thread_local std::uint64_t stateRestorations = 0;
+
 ProtocolExecutionState restoreSnapshot(const core::AccountStateView &accounts,
                                        const Fields &fields) {
+  ++stateRestorations;
   if (fields.size() <= 8) {
     auto state = ProtocolDomainCodec::decodeState(fields);
     if (segmented(executionTrees(state)))
@@ -267,6 +270,10 @@ bool FastSyncSnapshot::isValid() const {
   } catch (...) {
     return false;
   }
+}
+
+std::uint64_t FastSyncSnapshot::stateRestorationsForTesting() noexcept {
+  return stateRestorations;
 }
 
 bool FastSyncSnapshot::verifiesProtocolStateRoot(const config::GenesisConfig *genesis) const {
