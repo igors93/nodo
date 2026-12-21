@@ -6,6 +6,9 @@
 candidate economic rules for a fresh commercial V2 genesis. They still
 require implementation, independent review and qualification. A test
 network, a restored directory and a V1 upgrade cannot trigger this grant.
+The [reference specification](../spec/genesis-funding.md) fixes the
+isolated profile. Its [worked cases](../spec/genesis-funding-vectors.md)
+include capacity refusal and the separate treatment of prior claims.
 
 | Quantity | Selected limit |
 | --- | --- |
@@ -22,9 +25,11 @@ The [annual table](../spec/adr-0020-genesis-and-monetary-policy.md#annual-author
 sets a ceiling on combined rewards and treasury funding. In year one,
 360,000 NODO of verified protection and 288,000 of consensus duties
 could come entirely from reserves. Up to 72,000 could be newly issued for
-approved treasury needs. With full use, no burns and no unsettled amounts,
-total supply would end year one at **24,072,000**, with the two reserves
-holding **20,952,000**. The creator would still have zero released.
+approved treasury needs. As an accounting upper bound with all ceilings
+used, no burns and year-one commitments fully settled, total supply is
+**24,072,000** and the two reserves hold **20,952,000**. Excluded duties,
+gaps and rounding can leave more principal. The creator would still
+have zero released.
 
 After a service reserve runs out, the same budget can fund qualified
 service through fresh issuance. The long-term combined annual ceiling is

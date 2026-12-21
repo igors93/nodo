@@ -1,0 +1,132 @@
+{
+  "genesis": [
+    {"name":"reference-split", "operators":24, "expected":[1200000000000000,960000000000000,120000000000000,4990000000000,10000000000,0]},
+    {"name":"alternative-exact-division-only", "operators":25, "expected":[1200000000000000,960000000000000,120000000000000,4790400000000,9600000000,0]},
+    {"name":"both-rows-have-remainders", "operators":23, "expected":null},
+    {"name":"rounding-up-would-overallocate", "operators":26, "expected":null},
+    {"name":"only-stake-divides-exactly", "operators":499, "expected":null}
+  ],
+  "operators": [
+    {"name":"approved", "change":"none", "expected":true},
+    {"name":"divisible-wrong-count", "change":"twenty-five", "expected":false},
+    {"name":"creator-affiliate", "change":"related", "expected":false},
+    {"name":"duplicate-owner", "change":"same-owner", "expected":false},
+    {"name":"duplicate-backing", "change":"same-lot", "expected":false},
+    {"name":"approvals-missing", "change":"unapproved", "expected":false},
+    {"name":"valid-signature-wrong-key", "change":"repinned-creator", "expected":false},
+    {"name":"one-unit-shift", "change":"stake-to-liquid", "expected":false}
+  ],
+  "vesting": [
+    {"name":"fourth-anniversary-still-locked", "v":126143995, "dt":5, "paid":0, "previous":119760000000000, "current":119760000000000, "expected":[126144000,0,0,0]},
+    {"name":"one-height-before-first-release", "v":126230390, "dt":5, "paid":0, "previous":119760000000000, "current":119760000000000, "expected":[126230395,0,0,0]},
+    {"name":"first-complete-day", "v":126230395, "dt":5, "paid":0, "previous":119760000000000, "current":119760000000000, "expected":[126230400,1,1,16438356164]},
+    {"name":"same-day-no-repeat", "v":126230400, "dt":5, "paid":1, "previous":119760000000000, "current":119760000000000, "expected":[126230405,1,1,0]},
+    {"name":"jump-over-a-year-credits-only-one-day", "v":126316795, "dt":31536005, "paid":1, "previous":119760000000000, "current":119760000000000, "expected":[126316800,2,2,16438356164]},
+    {"name":"jump-away-from-boundary", "v":126316800, "dt":31536005, "paid":2, "previous":119760000000000, "current":119760000000000, "expected":[126316805,2,2,0]},
+    {"name":"third-installment-includes-rounding-unit", "v":126403195, "dt":5, "paid":2, "previous":119760000000000, "current":119760000000000, "expected":[126403200,3,3,16438356165]},
+    {"name":"first-full-release-year", "v":157679995, "dt":5, "paid":364, "previous":119760000000000, "current":119760000000000, "expected":[157680000,365,365,16438356165]},
+    {"name":"last-covered-by-initial-stake", "v":283478395, "dt":5, "paid":1820, "previous":119760000000000, "current":119760000000000, "expected":[283478400,1821,1821,16438356164]},
+    {"name":"initial-stake-now-insufficient", "v":283564795, "dt":5, "paid":1821, "previous":119760000000000, "current":119760000000000, "expected":[283564800,1822,1821,0]},
+    {"name":"previous-epoch-one-unit-short", "v":283564795, "dt":5, "paid":1821, "previous":119802739726023, "current":119802739726025, "expected":[283564800,1822,1821,0]},
+    {"name":"current-epoch-one-unit-short", "v":283564795, "dt":5, "paid":1821, "previous":119802739726025, "current":119802739726023, "expected":[283564800,1822,1821,0]},
+    {"name":"exact-quarter-coverage", "v":283564795, "dt":5, "paid":1821, "previous":119802739726024, "current":119802739726024, "expected":[283564800,1822,1822,16438356164]},
+    {"name":"one-unit-above-coverage", "v":283564795, "dt":5, "paid":1821, "previous":119802739726025, "current":119802739726025, "expected":[283564800,1822,1822,16438356164]},
+    {"name":"restored-coverage-cannot-retry-same-day", "v":283564800, "dt":5, "paid":1821, "previous":480000000000000, "current":480000000000000, "expected":[283564805,1822,1821,0]},
+    {"name":"retry-next-day-uses-unpaid-installment", "v":283651195, "dt":5, "paid":1821, "previous":119802739726024, "current":119802739726024, "expected":[283651200,1823,1822,16438356164]},
+    {"name":"last-day-one-unit-short", "v":756863995, "dt":5, "paid":7299, "previous":480000000000000, "current":479999999999999, "expected":[756864000,7300,7299,0]},
+    {"name":"earliest-full-release", "v":756863995, "dt":5, "paid":7299, "previous":480000000000000, "current":480000000000000, "expected":[756864000,7300,7300,16438356165]},
+    {"name":"delayed-final-installment", "v":756950395, "dt":5, "paid":7299, "previous":480000000000000, "current":480000000000000, "expected":[756950400,7301,7300,16438356165]},
+    {"name":"grant-exhausted", "v":756950395, "dt":5, "paid":7300, "previous":480000000000000, "current":480000000000000, "expected":[756950400,7301,7300,0]},
+    {"name":"invalid-header-delta", "v":126230395, "dt":4, "paid":0, "previous":119760000000000, "current":119760000000000, "expected":null},
+    {"name":"paid-cursor-ahead-of-parent-day", "v":126230395, "dt":5, "paid":1, "previous":119760000000000, "current":119760000000000, "expected":null},
+    {"name":"missing-previous-epoch", "v":283564795, "dt":5, "paid":1821, "previous":null, "current":119802739726024, "expected":null}
+  ],
+  "bootstrap": [
+    {"name":"original-lot-fully-locked", "day":0, "principal":4990000000000, "slashed":0, "withdrawn":0, "hold":false, "expected":0},
+    {"name":"first-withdrawal", "day":1, "principal":4990000000000, "slashed":0, "withdrawn":0, "hold":false, "expected":683561643},
+    {"name":"second-day-cumulative-floor", "day":2, "principal":4990000000000, "slashed":0, "withdrawn":683561643, "hold":false, "expected":683561644},
+    {"name":"same-day-no-second-allowance", "day":2, "principal":4990000000000, "slashed":0, "withdrawn":1367123287, "hold":false, "expected":0},
+    {"name":"creator-shortfall-does-not-freeze-stake", "day":1822, "principal":4990000000000, "slashed":0, "withdrawn":0, "hold":false, "expected":1245449315068},
+    {"name":"time-ceiling-binds-after-slash", "day":3650, "principal":4990000000000, "slashed":499000000000, "withdrawn":1000000000000, "hold":false, "expected":1495000000000},
+    {"name":"remaining-principal-binds-before-last-day", "day":7299, "principal":4990000000000, "slashed":2000000000000, "withdrawn":2900000000000, "hold":false, "expected":90000000000},
+    {"name":"unbonding-or-evidence-hold", "day":7300, "principal":4990000000000, "slashed":0, "withdrawn":0, "hold":true, "expected":0},
+    {"name":"time-ceiling-saturates", "day":7301, "principal":4990000000000, "slashed":0, "withdrawn":0, "hold":false, "expected":4990000000000},
+    {"name":"final-raw-unit", "day":7300, "principal":4990000000000, "slashed":2000000000000, "withdrawn":2989999999999, "hold":false, "expected":1}
+  ],
+  "years": [
+    {"name":"launch", "year":1, "expected":[36000000000000,28800000000000,7200000000000]},
+    {"name":"year-two", "year":2, "expected":[33000000000000,26400000000000,6600000000000]},
+    {"name":"year-three", "year":3, "expected":[30000000000000,24000000000000,6000000000000]},
+    {"name":"year-four", "year":4, "expected":[27000000000000,21600000000000,5400000000000]},
+    {"name":"year-five", "year":5, "expected":[24000000000000,19200000000000,4800000000000]},
+    {"name":"year-six", "year":6, "expected":[21000000000000,16800000000000,4200000000000]},
+    {"name":"year-seven", "year":7, "expected":[18000000000000,14400000000000,3600000000000]},
+    {"name":"year-eight", "year":8, "expected":[15000000000000,12000000000000,3000000000000]},
+    {"name":"year-nine", "year":9, "expected":[12000000000000,9600000000000,2400000000000]},
+    {"name":"last-declining-year", "year":10, "expected":[9000000000000,7200000000000,1800000000000]},
+    {"name":"first-steady-year", "year":11, "expected":[6000000000000,4800000000000,1200000000000]},
+    {"name":"after-full-demand-reserve-exhaustion", "year":174, "expected":[6000000000000,4800000000000,1200000000000]}
+  ],
+  "windows": [
+    {"name":"empty-window", "year":1, "start":0, "end":0, "expected":[0,0,0]},
+    {"name":"first-five-seconds", "year":1, "start":0, "end":5, "expected":[5707762,4566210,1141552]},
+    {"name":"second-five-seconds", "year":1, "start":5, "end":10, "expected":[5707763,4566210,1141553]},
+    {"name":"first-minute", "year":1, "start":0, "end":60, "expected":[68493150,54794520,13698630]},
+    {"name":"second-minute", "year":1, "start":60, "end":120, "expected":[68493151,54794521,13698630]},
+    {"name":"two-adjacent-minutes", "year":1, "start":0, "end":120, "expected":[136986301,109589041,27397260]},
+    {"name":"first-day", "year":1, "start":0, "end":86400, "expected":[98630136986,78904109589,19726027397]},
+    {"name":"close-year-one", "year":1, "start":31535995, "end":31536000, "expected":[5707763,4566211,1141553]},
+    {"name":"start-year-two", "year":2, "start":0, "end":5, "expected":[5232115,4185692,1046423]},
+    {"name":"close-year-ten", "year":10, "start":31535995, "end":31536000, "expected":[1426941,1141553,285389]},
+    {"name":"start-year-eleven", "year":11, "start":0, "end":5, "expected":[951293,761035,190258]},
+    {"name":"before-full-demand-reserves-run-out", "year":173, "start":0, "end":15768000, "expected":[3000000000000,2400000000000,600000000000]},
+    {"name":"after-full-demand-reserves-run-out", "year":173, "start":15768000, "end":31536000, "expected":[3000000000000,2400000000000,600000000000]}
+  ],
+  "duty": [
+    {"name":"genesis-no-qc", "height":0, "start":0, "dt":5, "expected":[[],0,1141552]},
+    {"name":"first-duty", "height":1, "start":5, "dt":5, "expected":[[4566210],190258,1141553]},
+    {"name":"boundary-qc-excluded", "height":17280, "start":86400, "dt":5, "expected":[[],0,1141552]},
+    {"name":"year-end-included", "height":7, "start":31535995, "dt":5, "expected":[[4566211],190258,1141553]},
+    {"name":"two-year-duty", "height":8, "start":31535998, "dt":5, "expected":[[1826485,2511415],180745,627853]},
+    {"name":"jump-into-later-year", "height":2, "start":10, "dt":63072000, "expected":[[4566210],190258,0]}
+  ],
+  "capacity": [
+    {"name":"last-raw-unit", "supply":9619999999999998, "reserves":[0,0], "held":[0,0], "pending":0, "legacy":0, "add":[100,0,0], "expected":[1,0,true]},
+    {"name":"next-unit-needs-member-9620", "supply":9619999999999999, "reserves":[0,0], "held":[0,0], "pending":0, "legacy":0, "add":[100,0,0], "expected":[1,0,false]},
+    {"name":"existing-principal-at-cap", "supply":9619999999999999, "reserves":[7,0], "held":[0,0], "pending":0, "legacy":0, "add":[700,0,0], "expected":[0,0,true]},
+    {"name":"cannot-borrow-validator-reserve", "supply":9619999999999999, "reserves":[0,7], "held":[0,0], "pending":0, "legacy":0, "add":[100,0,0], "expected":[1,0,false]},
+    {"name":"earned-fraction-still-backed", "supply":9619999999999998, "reserves":[0,0], "held":[1,0], "pending":0, "legacy":0, "add":[100,0,0], "expected":[2,0,false]},
+    {"name":"full-pending-book", "supply":9619999999999993, "reserves":[7,1], "held":[900,200], "pending":2, "legacy":0, "add":[0,100,0], "expected":[2,2,true]},
+    {"name":"cannot-spend-prior-room", "supply":9619999999999993, "reserves":[7,1], "held":[900,300], "pending":2, "legacy":0, "add":[0,0,1], "expected":[2,2,false]},
+    {"name":"preserve-legacy-schedule", "supply":9619999999999962, "reserves":[0,0], "held":[0,0], "pending":0, "legacy":37, "add":[0,0,1], "expected":[0,0,false]}
+  ],
+  "treasury": [
+    {"name":"no-elapsed-authority", "ceiling":0, "issued":0, "pending":0, "balance":0, "request":1, "expected":false},
+    {"name":"pending-hits-both-limits", "ceiling":1141552, "issued":0, "pending":100, "balance":7199998858448, "request":1141452, "expected":true},
+    {"name":"pending-exceeds-elapsed-by-one", "ceiling":1141552, "issued":0, "pending":100, "balance":0, "request":1141453, "expected":false},
+    {"name":"pending-exceeds-balance-by-one", "ceiling":1141552, "issued":0, "pending":100, "balance":7199998858449, "request":1141452, "expected":false},
+    {"name":"issued-and-pending-occupy-elapsed-limit", "ceiling":1141552, "issued":1141452, "pending":100, "balance":0, "request":1, "expected":false},
+    {"name":"full-balance-from-earlier-year", "ceiling":6600000000000, "issued":0, "pending":0, "balance":7200000000000, "request":1, "expected":false},
+    {"name":"spending-does-not-replenish-issuance", "ceiling":7200000000000, "issued":7200000000000, "pending":0, "balance":0, "request":1, "expected":false},
+    {"name":"spending-frees-balance-space-only", "ceiling":6600000000000, "issued":0, "pending":0, "balance":7199999999999, "request":1, "expected":true}
+  ],
+  "credits": [
+    {"name":"no-eligible-credit", "reserve":700000000, "room":300000000, "rows":[], "expected":[]},
+    {"name":"all-principal", "reserve":7, "room":0, "rows":[[1449,420,"A",0,"e",7]], "expected":[["A",0,"e",7,0]]},
+    {"name":"seven-nodo-plus-three-minted", "reserve":700000000, "room":300000000, "rows":[[1449,420,"A",0,"e",1000000000]], "expected":[["A",0,"e",700000000,300000000]]},
+    {"name":"one-unit-short-no-partial-batch", "reserve":700000000, "room":299999999, "rows":[[1449,420,"A",0,"e",1000000000]], "expected":null},
+    {"name":"reserve-empty", "reserve":0, "room":3, "rows":[[1449,420,"A",0,"e",3]], "expected":[["A",0,"e",0,3]]},
+    {
+      "name":"earlier-ready-then-interval-phase-beneficiary",
+      "reserve":10, "room":5,
+      "rows":[[1450,360,"B",0,"d",2],[1450,300,"C",1,"z",5],[1450,300,"C",0,"i",4],[1450,300,"C",0,"e",1],[1449,420,"A",0,"z",3]],
+      "expected":[["A",0,"z",3,0],["C",0,"e",1,0],["C",0,"i",4,0],["C",1,"z",2,3],["B",0,"d",0,2]]
+    },
+    {
+      "name":"reordered-input-same-principal-and-mint",
+      "reserve":10, "room":5,
+      "rows":[[1450,300,"C",0,"i",4],[1449,420,"A",0,"z",3],[1450,300,"C",0,"e",1],[1450,360,"B",0,"d",2],[1450,300,"C",1,"z",5]],
+      "expected":[["A",0,"z",3,0],["C",0,"e",1,0],["C",0,"i",4,0],["C",1,"z",2,3],["B",0,"d",0,2]]
+    }
+  ]
+}

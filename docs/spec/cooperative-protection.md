@@ -341,7 +341,9 @@ No provisional credit is spendable, counted in supply or used as stake.
 
 For each positive whole payment consume available protection reserve
 principal first. Mint only an authorized remainder. Preserve original
-source attribution across years. Commit authorization debit, reserve
+source attribution across years. Apply the [1.19 admission invariant](genesis-funding.md#admission-invariant)
+to the complete hour before admitting it, including earlier commitments
+and outstanding fractional claims. Commit authorization debit, reserve
 debit, any mint, unique output lot, supply delta, receipt, carry and
 cursor together under [the finalization transaction](../architecture/storage-and-reload.md#finalized-block-persistence).
 A fractional-only entry creates no coin lot. An identity includes network,

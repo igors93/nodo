@@ -98,6 +98,8 @@ increase consensus weight or confer governance votes.
 
 Under [ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md),
 verified validator service has a separate 40% annual allocation. The
+[reference duty rules](../spec/genesis-funding.md#validator-service)
+use the signers of each eligible parent QC and a separate epoch queue. The
 9,600,000 NODO reserve for those payments has no voting power. Only
 active principal in distinct validator lots can back votes. The founding
 stake has a cumulative withdrawal limit in addition to ordinary liability

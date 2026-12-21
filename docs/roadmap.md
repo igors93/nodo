@@ -29,8 +29,9 @@ implicit in these additions.
 
 **Genesis and funding.** [ADR 0020](spec/adr-0020-genesis-and-monetary-policy.md)
 selects a 24,000,000 NODO genesis cap, two protocol-controlled reserves,
-a staged creator grant and a declining annual ceiling. Items 1.19, 2.15,
-3.22, 6.12–6.14, 7.9 and 8.9 are open. Rehearse single-author assembly
+a staged creator grant and a declining annual ceiling. Item 1.19 fixes
+the [reference profile](spec/genesis-funding.md). Items 2.15, 3.22,
+6.12–6.14, 7.9 and 8.9 are open. Rehearse single-author assembly
 in 9C.4 and require independent verification before Phase 10. No amount
 or release date constitutes a live payment or commercial authorization.
 
@@ -594,9 +595,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   [independent checker](../scripts/verify_protection_vectors.py) in CI.
   The review identified a benefit from related participants leaving
   early below target. Keep live payments disabled pending 6.4–6.5,
-  6.9 for custody and 6.11–6.14. Funding and genesis remain open in 1.19.
+  6.9 for custody and 6.11–6.14. Apply the 1.19 funding limits.
 
-- [ ] **1.19 · Critical · Specify successor funding and genesis.**
+- [x] **1.19 · Critical · Specify successor funding and genesis.**
   Publish normative vectors for [ADR 0020](spec/adr-0020-genesis-and-monetary-policy.md).
   Freeze the exact allocation, release and coverage tests, time sources,
   service and treasury limits, funding order, operator eligibility and
@@ -604,6 +605,17 @@ phase gate. Each unresolved contradiction below blocks that gate.
   ongoing budget. V1 relies on a finite schedule. Define refusal of new
   commitments before capacity runs out. Preserve prior claims and the
   historical V1 treasury schedule. Depends on 1.17–1.18.
+
+  *Completed for Phase 1 design only.* The [successor rules](spec/genesis-funding.md)
+  fix the 51 original lots, operator checks, two clocks, coverage tests,
+  duty and treasury windows, credit order and source accounting.
+  The [capacity proof](spec/genesis-funding.md#capacity-proof-for-ongoing-funding)
+  reserves possible issuance before accepting a commitment and preserves
+  existing claims, including fractions. The [worked examples](spec/genesis-funding-vectors.md)
+  and [100 fixed vectors](spec/genesis-funding-vectors.json) have an
+  [independent checker](../scripts/verify_genesis_funding_vectors.py)
+  in CI. The isolated profile keeps V1 issuance and replay separate.
+  Codec, persistence, settlement, governance and launch gates remain open.
 
 - [ ] **1.20 · High · Specify everyday use and privacy boundaries.**
   Define the off-chain request, receipt, refund and order lifecycle under
@@ -1905,7 +1917,7 @@ treasury issuance and validator accountability rules.
     Reject duplicate, omitted, reordered and unauthorized payouts.
 
 - [ ] **6.12 · Critical · Enforce one annual funding ceiling.**
-  Implement [the annual schedule](spec/adr-0020-genesis-and-monetary-policy.md#annual-authorization)
+  Implement [the annual schedule](spec/genesis-funding.md#authorization-by-interval)
   only on the isolated successor. Use 31,536,000 authenticated seconds,
   a 24,000,000 NODO fixed base, 300 basis points falling by 25 each year
   to 50 from year 11, and exact 50/40/10 category ceilings. Test the
@@ -1935,8 +1947,9 @@ treasury issuance and validator accountability rules.
   Test exact depletion, partial coverage, out-of-order proofs, fractional
   credits spanning years, unearned shares, simultaneous grants, effective
   slashes, fee burns and amount limits. Compare all validation paths and
-  reproduce 24,072,000 total NODO after a fully used first year without
-  burns. Require independent reconstruction. Depends on 6.10–6.13.
+  reproduce the [24,072,000 NODO ceiling case](spec/genesis-funding-vectors.md#exhaustion-and-refusal)
+  after year-one settlement without burns. Require independent
+  reconstruction. Depends on 6.10–6.13.
 
 - [ ] **6.15 · High · Measure whether small balances are spendable.**
   Price ordinary transfers, many small protection lots, first receipt by

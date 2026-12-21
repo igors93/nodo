@@ -6,6 +6,12 @@ independent economic review, public testing and Phase 10 approval before
 a fresh commercial V2 genesis. This decision changes no running network,
 V1 schedule, historical balance or CLI command.
 
+The [1.19 reference rules](genesis-funding.md) freeze the isolated
+profile and prove its admission bound for ongoing funding. The
+[worked decisions](genesis-funding-vectors.md) and
+[normative vectors](genesis-funding-vectors.json) cover the release
+clocks, operator checks, funding sources and capacity limits.
+
 ## Genesis balance sheet
 
 Create exactly **24,000,000 NODO** once at height zero. Reject either a

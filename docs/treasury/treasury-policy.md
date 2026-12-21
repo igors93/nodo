@@ -38,6 +38,12 @@ both limits. Reject unsolicited credits. Spending a funded lot cannot
 reopen its issuance allowance. Every payment still requires recipient,
 freeze, balance and execution checks. Unused funding authority expires.
 
+The [reference rules](../spec/genesis-funding.md#treasury) use the
+last covered seconds at exact year end, exclude skipped time and retain
+earlier commitments against the balance limit. A mint settled in a
+later year stays charged to its authorized year. The operational
+controls remain open in roadmap 7.9.
+
 ## Spending path
 
 1. A `GOVERNANCE_EXECUTE` transaction identifies the queued proposal.

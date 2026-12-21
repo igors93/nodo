@@ -85,6 +85,15 @@ Block 1 remained readable at height 1,024. These measurements describe
 the fixed-account workload on one machine. Use the cache counts as the
 regression check and measure process memory separately on each platform.
 
+## Successor funding decisions
+
+Run `python -B scripts/verify_genesis_funding_vectors.py -v` for the
+[1.19 reference profile](../spec/genesis-funding.md). The checker
+compares [100 fixed cases](../spec/genesis-funding-vectors.md),
+all 7,300 successful installments, the 1.18 interval budgets, liability
+and codec bounds, and a pinned V1 treasury transition. Live operator
+proofs, fault recovery, VM gas and governance need separate qualification.
+
 ## Proposed protection workloads
 
 For the [Phase 1 reference profile](../spec/cooperative-protection.md)

@@ -73,6 +73,8 @@ Start here if you are new to the project:
 - [Service demand and proof requirements](spec/protection-services.md)
 - [Worked protection vectors and independent checks](spec/protection-vectors.md)
 - [Genesis allocation, creator lock and long-term funding](spec/adr-0020-genesis-and-monetary-policy.md)
+- [Successor genesis, funding and capacity proof](spec/genesis-funding.md)
+- [Normative funding vectors and worked decisions](spec/genesis-funding-vectors.md)
 - [Native payments, merchant settlement and exchange](spec/adr-0021-everyday-payments.md)
 - [Privacy by default and public verification](spec/adr-0022-privacy.md)
 - [Protocol overview](protocol/protocol-overview.md)

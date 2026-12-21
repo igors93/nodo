@@ -11,9 +11,12 @@ V2 in Phases 9A–9D, including public testing and independent audits.
 Only Phase 10 can authorize a fresh commercial genesis under V2.
 
 [ADR 0020](spec/adr-0020-genesis-and-monetary-policy.md) selects a
-successor allocation and annual limits for qualification. Single-author
-assembly, service reserves, creator installments and their stake coverage
-test remain open. No development command creates a commercial grant.
+successor allocation and annual limits for qualification. The
+[1.19 reference rules](spec/genesis-funding.md) and
+[worked vectors](spec/genesis-funding-vectors.md) specify operator
+eligibility, releases, stake coverage and funding limits. Implementing
+single-author assembly, reserves and settlement remains open. No
+development command creates a commercial grant.
 
 ## Status matrix
 
