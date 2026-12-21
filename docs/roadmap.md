@@ -26,6 +26,13 @@ cover migration and the client. Repeat qualification in 9A–10. Preserve
 completed V1 work and historical replay. No V1 wire or reward change is
 implicit in these additions.
 
+**Genesis and funding.** [ADR 0020](spec/adr-0020-genesis-and-monetary-policy.md)
+selects a 24,000,000 NODO genesis cap, two protocol-controlled reserves,
+a staged creator grant and a declining annual ceiling. Items 1.19, 2.15,
+3.22, 6.12–6.14, 7.9 and 8.9 are open. Rehearse single-author assembly
+in 9C.4 and require independent verification before Phase 10. No amount
+or release date constitutes a live payment or commercial authorization.
+
 ## How this roadmap works
 
 - **Phases are strictly sequential.** Follow 0 through 9, then 9A, 9B, 9C, 9D and 10. Start a phase only after every earlier item and exit gate passes. Dependencies within a phase determine execution order. Reopen earlier gates for regressions.
@@ -567,6 +574,15 @@ phase gate. Each unresolved contradiction below blocks that gate.
   what each proof establishes and prevent duplicate demand. Depends on
   1.7–1.12 and 1.17. Keep V1 closed.
 
+- [ ] **1.19 · Critical · Specify successor funding and genesis.**
+  Publish normative vectors for [ADR 0020](spec/adr-0020-genesis-and-monetary-policy.md).
+  Freeze the exact allocation, release and coverage tests, time sources,
+  service and treasury limits, funding order, operator eligibility and
+  canonical credit order. Prove membership and amount bounds with an
+  ongoing budget. V1 relies on a finite schedule. Define refusal of new
+  commitments before capacity runs out. Preserve prior claims and the
+  historical V1 treasury schedule. Depends on 1.17–1.18.
+
 **Exit gate:**
 - Specification v1 is published under `docs/spec/` with test vectors.
 - Decisions 1.2–1.15 are recorded as architecture decision records.
@@ -843,6 +859,15 @@ phase gate. Each unresolved contradiction below blocks that gate.
   and task types. Reject stale, oversized, replayed or ambiguous records
   before counting them. Require independent positive and negative vectors,
   decoder limits and fuzzing. Depends on 1.18 and 2.1–2.13.
+
+- [ ] **2.15 · Critical · Authenticate the genesis author and all funding sources.**
+  Specify network-bound signing inputs for the creator and independent
+  operators without self-referential hashes. Pin the approved manifest
+  independently. Encode principal types, lots, clocks, coverage evidence,
+  reservations, source debits and release receipts. Reject substitutions,
+  test keys, aliasing, duplicate owners, malformed schedules, rounding
+  overflow and extra allocations. Compare independent encoders and
+  negative vectors. Depends on 1.19 and 2.14.
 
 **Exit gate:**
 - Publish a per-version matrix linking every signed object to its producer, verifier, negative vectors and durable consumers. Keep development and V1 fixtures separate.
@@ -1410,6 +1435,16 @@ phase gate. Each unresolved contradiction below blocks that gate.
   on 3.4–3.6, 3.8–3.12, 3.15–3.16, 3.18–3.20 and local 3.17 recovery.
   Actual issuance and provider integration remain in Phase 6.
 
+- [ ] **3.22 · Critical · Persist restricted principal and annual obligations.**
+  Commit the original allocation, remaining reserves, founding principal,
+  creator lock, clock and paid installment index, stake snapshots, window
+  limits, pending source obligations, fractional carry and consumed IDs.
+  Publish them atomically with every credit, burn, receipt and supply change.
+  Repeat 3.6 fault injection across grant, reserve depletion and year
+  boundaries. Compare restart, batch import, authenticated checkpoints,
+  pruning, upgrade and full replay. Reject missing locks and forged progress
+  before signing. Depends on 2.15 and 3.21.
+
 **Exit gate:**
 - A benchmark with 1M blocks and 1M accounts shows flat commit time and memory as the chain grows.
 - Crash-injection tests (kill at every write point) always reload to a consistent state.
@@ -1619,7 +1654,8 @@ treasury issuance and validator accountability rules.
 
 - [ ] **6.2 · Critical · "Annual" caps are not annual.**
   The inflation cap window is 525,600 blocks, which is one year only at 60 s blocks. Reward emission spreads the yearly target over 365 epochs of 43,200 blocks each, which is one day only at 2 s blocks. The real block time follows consensus speed (1.8), so effective yearly inflation swings with block speed: about 0.13 % at 60 s blocks, the 4 % target at 2 s, and 8 % at 1 s. At 1 s blocks, the 4 % cap window resets about every six days.
-  *Fix:* re-derive emission and caps from the cadence model and test them across block times.
+  *Fix:* retain the finite V1 epoch schedule. For the successor implement
+  6.12 from authenticated time. Test both paths across block times.
 
 - [ ] **6.3 · High · Separate historical liability from active jail status.**
   The development withdrawal and evidence windows in 1.5 are height/time checks. `src/node/ProtocolTransactionDomainExecutor.cpp:223–233,426,539–553` unjails a validator and later synchronizes penalty state. `src/consensus/ValidatorPenaltyApplication.cpp:659–665` treats any historical jailing decision as current, including a slash. This can restore the restriction after a legitimate release. `tests/node/ProtocolTransactionDomainExecutorTests.cpp:284–309` does not exercise this entire history.
@@ -1683,8 +1719,13 @@ treasury issuance and validator accountability rules.
   or strategic early exits. Compare a quiet chain with excess capacity,
   sustained traffic and simultaneous replica losses. Measure useful
   work per unit of energy, service backlogs, involuntary coverage gaps
-  and the cost of keeping old data recoverable over time. Use 6.11
-  results for the final report.
+  and the cost of keeping old data recoverable over time. Use 6.11–6.14
+  results for the final report. Stress low liquid supply, accumulated
+  sales, linked operators, stake entry and exit, delayed grant payments,
+  incomplete service, reserve depletion and a permanent low-demand case.
+  Compare service and validator costs against actual payments throughout
+  the declining schedule. Report grant releases relative to liquid supply
+  and voting stake. Require mitigation and repeat review where needed.
 
 - [ ] **6.6 · Medium · Reconcile inflation policy consumers.**
   `include/node/MonetaryFirewall.hpp:14–15` now aliases the economics constant. The remaining risk is inconsistent policy selection across `src/node/ControlledIssuance.cpp`, `src/node/MonetaryFirewall.cpp` and `src/economics/MonetaryPolicy.cpp`. Require all consumers to derive the same historical schedule and demonstrate agreement on the first and last block of each issuance range. Depends on 6.1–6.2.
@@ -1772,7 +1813,7 @@ treasury issuance and validator accountability rules.
     Close timely proofs before basic credit. Compute the supplement
     from qualified weights for each original slice after overlapping
     cycles resolve. Exclude later arrivals. Leave unsupported and
-    recipientless amounts unissued. Repeat the 40/25/15/10/10 example
+    recipientless amounts unpaid. Repeat the 40/25/15/10/10 example
     in the [guide](overview/proof-of-protection.md) and staggered sessions
     with disjoint eligible sets. Test everyone leaving, 59 minutes alone,
     last-slice exits, offline receipt and a beneficiary returning hours
@@ -1809,10 +1850,46 @@ treasury issuance and validator accountability rules.
     after each credit, including repeated imports and coincident deadlines.
     Reject duplicate, omitted, reordered and unauthorized payouts.
 
+- [ ] **6.12 · Critical · Enforce one annual funding ceiling.**
+  Implement [the annual schedule](spec/adr-0020-genesis-and-monetary-policy.md#annual-authorization)
+  only on the isolated successor. Use 31,536,000 authenticated seconds,
+  a 24,000,000 NODO fixed base, 300 basis points falling by 25 each year
+  to 50 from year 11, and exact 50/40/10 category ceilings. Test the
+  first and last second of every rate, unequal block times, halts,
+  skipped windows, overlapping authorizations and pending claims across
+  changes. Prove no compounding, catch-up, budget reuse or fee diversion.
+  Verify 720,000 in year one, 4,500,000 over ten years and 120,000 per
+  subsequent year as ceilings. Depends on 1.19, 3.22, 6.1–6.2 and 6.6.
+
+- [ ] **6.13 · Critical · Enforce genesis and daily release limits.**
+  Admit exactly 12,000,000 and 9,600,000 NODO in separate keyless service
+  reserves, 1,200,000 in the creator lock, 1,197,600 in distinct backed
+  stakes and 2,400 in liquid operator lots. Open treasury at zero. Reject
+  one-unit differences, alternate beneficiaries and a second initialization.
+  Verify four locked years, no accumulated release at the boundary, 7,300
+  daily installments, cumulative integer rounding and both stake snapshots
+  for the 25% coverage test. Check equality and either side by one raw unit,
+  prolonged pauses, a single resumed installment and the final exact lot.
+  Test the bootstrap withdrawal ceiling separately with exits, slashes,
+  lot splits and rotations. Exercise clock jumps, signer pacing, restart,
+  replay, import and upgrade. Depends on 3.16, 3.18, 4.8, 6.3 and 6.12.
+
+- [ ] **6.14 · Critical · Reconcile reserve payments and new issuance.**
+  Pay verified service from its own reserve first. Cover only an authorized
+  shortfall with new issuance. Fund approved treasury needs separately.
+  Match each source and lot to the [successor audit](economics/coin-lots.md#successor-genesis-and-reserve-audit).
+  Test exact depletion, partial coverage, out-of-order proofs, fractional
+  credits spanning years, unearned shares, simultaneous grants, effective
+  slashes, fee burns and amount limits. Compare all validation paths and
+  reproduce 24,072,000 total NODO after a fully used first year without
+  burns. Require independent reconstruction. Depends on 6.10–6.13.
+
 **Exit gate:**
 - Economics specification v1 is published with the rationale for every parameter.
 - A simulation report is published.
-- The supply invariant (genesis + minted − burned − slashed) is checked on every devnet block.
+- Check genesis plus fresh issuance less all burns, including effective
+  slashes once, on every devnet block. Publish 6.12–6.14 vectors and
+  independent audits of opening balances, restricted lots and obligations.
 - An independent implementation reproduces 6.9 and 6.11 from finalized
   evidence, including the zero-balance path and the 8h59 case. Publish
   the economic review of forfeitures, admission fairness and concentration.
@@ -1837,10 +1914,12 @@ treasury issuance and validator accountability rules.
   and a verified installation from 3.15 before executing the first
   new-rule block. Rehearse reproducible releases, deterministic migrations, rollback
   refusal and cancellation on a staged testnet before public V1 activation.
-  Use the native-only successor rules from 6.9 and 6.11 on a separate
+  Use the native-only successor rules from 6.9 and 6.11–6.14 on a separate
   chain. Migrate open cycles, budgets, proof deadlines, unpaid supplements,
   fractional claims and paid IDs. Settle old assignments under the rules
-  that admitted them. Refuse retroactive weight or recipient changes.
+  that admitted them. Preserve reserve balances, creator and bootstrap locks,
+  stake coverage history and all release cursors. Refuse retroactive weight
+  or recipient changes. An upgrade cannot initialize fresh genesis lots.
   Test cancellation through `A-2`, rejection at `A-1`, exact successor
   commitments and refusal to sign at `A` without verified support.
   Preserve a distinct V1 network for the programmable upgrade in 9C.1.
@@ -1877,6 +1956,15 @@ treasury issuance and validator accountability rules.
   historical activation on reload. The other governed parameters still
   need an explicit activation schedule and consistent consumers.
   Commit a schedule and resolve the exact policy by height in mempool, production, voting, settlement, sync, restart and audit. Refuse targets with no consumer or requiring a protocol upgrade. Test increases and decreases on both sides of activation with a fresh peer, snapshot and replay from genesis. Depends on 1.10–1.11, 3.12 and 7.2–7.3.
+
+- [ ] **7.9 · Critical · Isolate treasury and prohibit discretionary releases.**
+  Enforce the [treasury limits](treasury/treasury-policy.md#successor-treasury-limits)
+  with timelocks, milestone evidence, pending commitments, a 72,000 NODO
+  balance cap and a separate 10% annual limit. Spending cannot reopen
+  funding authority. Reject unsolicited deposits, reserve withdrawals,
+  lock overrides and alternate beneficiaries via proposals, emergency
+  actions, restores and upgrades. Verify both accepted and rejected paths
+  through independent replay. Depends on 6.14 and 7.1–7.8.
 
 **Exit gate:**
 - A rule change activated at a fixed height has been rehearsed on devnet with mixed-version nodes.
@@ -1944,6 +2032,16 @@ treasury issuance and validator accountability rules.
     protection credits. Test reconnection, delayed supplements, pruned
     history, pagination, privacy and concurrent reads during settlement.
 
+- [ ] **8.9 · High · Support offline single-author genesis assembly and inspection.**
+  Implement the [single-author workflow](operations/networks-and-data-directory.md#single-author-genesis-for-the-successor)
+  with offline drafts, asynchronously supplied operator proofs, wallet
+  binding, reproducible output and independent inspection. Accept no secret
+  from another operator. Block unsigned drafts and unapproved identities.
+  Expose total, restricted and liquid balances, reserve debits, new issuance,
+  treasury room, creator progress, next eligibility and reasons for a pause
+  at one authenticated height. Verify no recovery command can bypass a lock.
+  Depends on 2.15, 6.14, 7.9 and 8.1–8.4.
+
 **Exit gate:**
 - Test-network validators run only with remote signers.
 - Runbooks have been rehearsed in drills (key loss, node loss, halt recovery).
@@ -1959,7 +2057,10 @@ treasury issuance and validator accountability rules.
 Use test assets only. Require the V1 specification, genesis, parameters,
 threat model, BFT review and activation gates to pass before public use.
 
-- [ ] **9.1** Run a public testnet genesis ceremony with independent validators spread across operators, jurisdictions and hosting providers. Publish the pinned V1 identity and retain a V1 network for 9C.1.
+- [ ] **9.1** Prepare the public V1 testnet genesis from independent
+  validators' public records across operators, jurisdictions and hosting
+  providers. A single assembler is sufficient. Preserve V1 rules, publish
+  the pinned V1 identity and retain a V1 network for 9C.1.
 - [ ] **9.2** Run a soak test of at least 90 days with scheduled chaos (validator crashes, partitions, upgrades) against published SLOs for finality latency and missed blocks. Execute the 7.1 fixed-function upgrade on a separate public rehearsal chain with independent operators. Publish both histories.
 - [ ] **9.3** Run an incentivized adversarial period and a bug bounty.
 - [ ] **9.4** Complete external audits of consensus, cryptography, P2P, state and storage, and economics. Publish the reports and dispositions. Require remediation and independent retest of every Critical and High issue. Document and approve residual lower-severity risks.
@@ -1996,13 +2097,14 @@ and candidate models. None of them is an activated rule.
   governance attacks. Specify exactly what a contract can read and write.
 - [ ] **9A.3 · Critical · Specify monetary and protection invariants.** Depends
   on 9A.2, 3.16, 3.18 and Phase 6. Select denomination, reserve and withdrawal
-  semantics, fee distribution, dust, implicit value sinks, overflow and
+  semantics, full burn of charged fees, dust, implicit value sinks, overflow and
   growth pricing. Model worst-case fragmentation and abuse. Prove
   conservation for all success,
   failure and migration paths. Bind the 6.11 budget, including eligible
   custody work, to authenticated service. Freeze all ADR 0018 parameters,
-  proof windows and settlement bounds. Prohibit contract authority over
-  native privileges.
+  proof windows and settlement bounds. Carry 6.12–6.14 and 7.9 into V2.
+  Prohibit contract authority over native privileges. Keep both service
+  reserves and the grant separate from the execution reserve.
 - [ ] **9A.4 · High · Publish conformance and compatibility plans.** Depends
   on 9A.2–9A.3. Version the API and token matrix, wallet and explorer
   expectations, positive and negative vectors, attack corpus, supported
@@ -2033,13 +2135,15 @@ items require 9A and the build, sanitizer and provenance gates of 0.5,
   and crash recovery against full reconstruction. Compare producer, voter,
   importer and replay at maximum limits including reverted calls.
 - [ ] **9B.3 · Critical · Reconcile native money and tokens.** Depends on
-  9B.2 and 9A.3. Validate backing, conversion, burns, refunds, tips and
-  lot lineage with an independent supply auditor. Exercise fungible,
-  non-fungible and multi-token contracts, malicious callbacks, duplicate
+  9B.2 and 9A.3. Validate backing, conversion, refunds, full burn including
+  priority charges and lot lineage with an independent supply auditor.
+  Reject deposits or forced transfers involving restricted principal.
+  Exercise fungible, non-fungible and multi-token contracts, malicious
+  callbacks, duplicate
   withdrawals and spoofed events. Reject double counting and unauthorized
   minting under every execution outcome.
 - [ ] **9B.4 · Critical · Integrate native protection.** Depends on 9B.3,
-  6.4, 6.9, 6.11 and 7.2–7.5. Reproduce finalized evidence, penalties,
+  6.4, 6.9, 6.11–6.14, 7.2–7.5 and 7.9. Reproduce finalized evidence, penalties,
   governance, treasury, issuance and cooperative credits with VM load.
   Replay overlapping hours, forfeitures, offline supplements, custody
   and epoch boundaries concurrently. Reject synthetic demand, contract
@@ -2084,8 +2188,11 @@ All items require 9B. Use noncommercial assets throughout.
   devices. Verify resource ceilings and account histories across upgrades.
 - [ ] **9C.4 · Critical · Rehearse a fresh V2 genesis.** Depends on 9C.1–9C.3.
   Use production-equivalent rules and limits with distinct test identities.
-  Reproduce the allocation, key ceremony, initial roots, first deployment,
+  Rehearse 8.9 with one offline author and separate independent operators.
+  Reproduce the allocation, public proofs, initial roots, first deployment,
   calls, token transfers, archival recovery and later governed upgrade.
+  Check first-block gas funding without exemptions. Replay the lock and
+  reserve vectors. A V1 upgrade must never pay a fresh creator grant.
   Reject wrong-network signatures, checkpoints and stores. Verify no test
   allocation or provisioned operator key is reused for commercial genesis.
 
@@ -2140,12 +2247,16 @@ security require renewed audits and a fresh 90-day qualification.
   the qualified V2 rules, approved Phase 6 and 7 parameters and unique new
   network identities. Compare every difference from the audited candidate.
   Verify initial supply, stake backing, treasury, gas and the single
-  protection budget including archival service. Reconcile all sources
-  against the issuance ceiling. Return material changes to 9D.
-- [ ] **10.2** After 10.5 approval, conduct the independent mainnet genesis
-  ceremony. Publish the signed document, hashes, initial commitments,
-  validators, release artifacts and proofs. Verify deployment and calls are
-  enabled from the first user block. Import no test assets or keys.
+  protection budget including archival service. Verify the pinned creator
+  address, signed manifest, beneficial control, zero initial treasury,
+  keyless reserves and daily release tests. Reconcile all sources against
+  the annual ceiling. Return material changes to 9D.
+- [ ] **10.2** After 10.5 approval, one author may assemble and publish
+  the exact approved mainnet genesis without a joint ceremony. Publish
+  the signed document, hashes, initial commitments, validators, release
+  artifacts and proofs. Require independent reproduction and matching
+  pins before activation. Verify deployment and calls are enabled from
+  the first user block. Import no test assets or keys.
 - [ ] **10.3** Rehearse go/no-go, halt, disaster recovery, safe pre-activation
   cancellation and forward repair after finality. Require production remote
   signing, custody controls and tested governance and treasury emergency
@@ -2158,7 +2269,7 @@ security require renewed audits and a fresh 90-day qualification.
   audit closure and disaster recovery. No waiver can replace programmable
   execution, public testing or independent audits.
 
-**Exit gate.** Publish approvals and ceremony evidence. Independent operators
+**Exit gate.** Publish approvals and reproducible genesis inputs. Independent operators
 must agree on genesis and verify the initial finalized state with programmable
 execution available. Further optimizations such as parallel execution or
 larger validator sets must preserve the qualified behavior and follow the
@@ -2188,7 +2299,7 @@ future proposal. It requires its own capacity, trust and payment review.
 No external customer, price feed or sales revenue is a prerequisite for
 internal assignments or payouts.
 
-Only the approved Phase 10 ceremony may establish the production network.
+Only the approved Phase 10 genesis may establish the production network.
 Keep public use and real value disabled until its exit checks pass. Until
 then Nodo must not claim or enable any of the following:
 

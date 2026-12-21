@@ -68,8 +68,21 @@ requires independent checks before activation.
 | A remote audit report interrupts consensus | Treat an unverified report as a request for independent review. Only the established local certified-divergence procedure may raise its signing barrier. |
 | Withheld proofs or selective exits divert provisional shares | Staggered sessions and related identities cannot manufacture demand, move rewards across intervals or invalidate completed hours. Measure censorship and review the redistribution incentives. |
 | Clock jumps, restarts or a protocol upgrade change eligibility | Reconstructed coverage and deadline decisions match the original signed records on both sides of each boundary. |
-| Offline credit or rounding creates duplicate money | An independent auditor reconciles each basic share, supplement, unissued amount, fractional obligation and monetary lot. |
+| Offline credit or rounding creates duplicate money | An independent auditor reconciles each basic share, supplement, unpaid amount, fractional obligation and monetary lot. |
 | Tasks exceed the operator's limits or access spending keys | Device tests demonstrate opt-in execution, enforced limits, immediate stop and separation of task credentials from wallet and validator keys. |
+
+## Successor genesis and funding review
+
+[ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md) requires
+independent checks even when a single author prepares the public file.
+
+| Risk | Required evidence |
+| --- | --- |
+| Substituted beneficiary or common control of founding operators | Verify the approved manifest, wallet proof, operator records, ownership review and exact independent rebuild. Check stake concentration beyond public key counts. |
+| A reserve becomes spendable through an alternate path | Demonstrate that only verified native service settlement can consume the matching principal across governance, VM, emergency, upgrade and recovery paths. |
+| Early unlock or duplicate installment | Reproduce the clock and prior payments from finalized history. Check missed days, stake contraction, both epoch snapshots, imports and immutable beneficiary. |
+| A payment uses two sources for the same unit | Reconcile principal debits, fresh mint, fractions, expired limits and all lots against supply. Test the last reserve unit under concurrent obligations. |
+| Voting power or liquid balances concentrate after release | Measure accumulated releases, validator exits and related ownership against actual stake and liquid supply. A release threshold cannot constrain later transfers. |
 
 ## Governance threats
 

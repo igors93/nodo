@@ -22,7 +22,7 @@ Every consecutive **3,600-second cycle** must qualify independently.
 An exit after 8 hours and 59 minutes preserves eight hours and forfeits
 the entire unfinished ninth hour. No partial time rolls forward. Allocate
 the forfeited share only to other qualifying work from the same intervals.
-If nobody qualifies, issue nothing for those intervals. Never debit a
+If nobody qualifies, pay nothing for those intervals. Never debit a
 settled balance for the loss of a provisional share.
 
 BFT validators remain responsible for finality. Validator membership,
@@ -123,10 +123,15 @@ and task weights to its genesis and subsequent versioned rules. Authorize
 protection inside the total monetary limit, alongside any separately
 authorized validator or treasury allocation. Do not reuse a validator
 budget, divert burned fees or mint a second archival reward. Commit the
-source of each slice's budget before work begins. Partition issuance
+source of each slice's budget before work begins. Partition funding
 windows deterministically even at a change of policy or cadence. Never
 reserve the same raw unit twice. A stalled chain creates no catch-up
 allowance for unserved time.
+
+[ADR 0020](adr-0020-genesis-and-monetary-policy.md#funding-order) assigns
+50% of the annual limit to this pool. Use protection reserve principal
+before any fresh issuance. An expired authorization leaves any unused
+principal locked. No future budget grows by the expired amount.
 
 Use [finalized demand](adr-0019-protection-work.md#from-a-finalized-block-to-a-paid-service)
 to adjust future service priorities and weights within this pool. A
@@ -148,11 +153,11 @@ checked integers and full-width intermediate products.
 | `D` | Fixed positive number of accounting subdivisions per raw unit |
 
 At evidence close, reserve at most `P = floor(B * min(W, M) / M)`.
-With zero work, zero budget or no qualifying recipient, issue zero.
+With zero work, zero budget or no qualifying recipient, pay zero.
 Below target a lone qualifying contributor earns in proportion to useful
 work. At or above target the full budget is shared. If all other work
 is in incomplete cycles, the sole qualifier receives the entire released
-pool. The difference between `B` and `P` stays unissued.
+pool. The difference between `B` and `P` expires unpaid.
 
 ### Hourly credit and redistribution
 
@@ -168,7 +173,7 @@ Then close the overlapping cycles. A participant working in slice
 the time rule, assuming finality progresses. Resolve sooner when every
 outcome is final. Recompute the eligible denominator for that slice only.
 
-- If `S = 0`, release the reservation unissued. Never roll it into a
+- If `S = 0`, cancel the reservation without payment. Never roll it into a
   different interval or allocate it to a proposer, treasury or future arrival.
 - For each qualifier compute `final_i = floor(P * D * w_i / S)` and
   credit only `extra_i = final_i - base_i`. All other cycles receive zero.
@@ -182,7 +187,7 @@ For example, A starts at 10:20 and B at 10:50. Only B's work from
 10:50 onward can share intervals with A. A completes an hour at 11:20.
 If B stops at 11:49, B's 59 minutes earn nothing. A can receive a supplement
 for 10:50–11:20 even after stopping at 11:20. The later 29 minutes
-go only to qualifiers present then, or remain unissued. Waiting for
+go only to qualifiers present then, or expire unpaid. Waiting for
 every overlapping hour before paying the basic share would delay payment
 to A. Paying the whole provisional amount immediately could spend B's
 allocation before eligibility was known.
@@ -191,9 +196,9 @@ allocation before eligibility was known.
 
 For each slice, `sum(base_i + extra_i) <= P * D <= B * D`. Round once
 per participant-cycle and slice after aggregating its accepted tasks.
-Leave the final division residual unissued. Keep fractional *earned*
+Leave the final division residual unallocated. Keep fractional *earned*
 credit by beneficiary in the native ledger. On each credit, add the
-previous remainder, issue only whole raw units and persist the new
+previous remainder, pay only whole raw units and persist the new
 remainder below `D`. Reserve the fractional obligation against the
 original authorization. Preserve it across restarts and later qualified
 hours. An abandoned provisional amount can never become rounding credit.
@@ -203,7 +208,7 @@ intervals, budget authorizations, eligible totals, proof and outcome
 roots, payouts, unpaid obligations, residuals and next cursor. Each
 credit has a unique identity including chain, rules, beneficiary, cycle,
 slice and basic or supplemental phase. Apply each once. Couple every
-issued amount to its supply record and unique lot in the same finalized
+payment to its reserve debit, any mint and unique lot in the same finalized
 transaction. Offline receipt, retries, crashes and reimports must yield
 identical credits. No expiry or retry can reopen a finalized allocation.
 
@@ -225,7 +230,7 @@ vectors describe a single slice. Each row uses `B = M = 100`. Amounts in
 the last three columns are in raw units, including fractional entitlements
 before conversion to spendable whole units.
 
-| Work by participant | Completed cycles | Basic shares | Supplements | Unissued and unreserved |
+| Work by participant | Completed cycles | Basic shares | Supplements | Unpaid and unreserved |
 | --- | --- | --- | --- | ---: |
 | 10 | A | 10 | 0 | 90 |
 | 100 | A | 100 | 0 | 0 |
@@ -235,7 +240,7 @@ before conversion to spendable whole units.
 | 150, 50 | A, B | 75, 25 | 0, 0 | 0 |
 | 100, 100, 100 | A, B, C | 33.33, 33.33, 33.33 | 0, 0, 0 | 0.01 |
 
-The final row issues 99 whole units, reserves 0.99 for the three
+The final row pays 99 whole units, reserves 0.99 for the three
 beneficiaries and leaves 0.01 unallocated. Check conservation in
 subdivisions before comparing whole-unit supply.
 

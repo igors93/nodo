@@ -10,6 +10,11 @@ Fixed-function V1 is for noncommercial test networks only. The
 V2 in Phases 9A–9D, including public testing and independent audits.
 Only Phase 10 can authorize a fresh commercial genesis under V2.
 
+[ADR 0020](spec/adr-0020-genesis-and-monetary-policy.md) selects a
+successor allocation and annual limits for qualification. Single-author
+assembly, service reserves, creator installments and their stake coverage
+test remain open. No development command creates a commercial grant.
+
 ## Status matrix
 
 ### Compatibility

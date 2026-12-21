@@ -45,9 +45,12 @@ voting power or keys production assets.
 
 An upgrade preserves chain identity, history and liabilities. Commercial
 genesis instead needs an independently approved V2 genesis specification,
-unique chain and signing identities, a new validator ceremony and an
-audited allocation. Test data directories, keys, balances, contracts,
-governance decisions and checkpoints cannot be promoted or imported.
+unique chain and signing identities and an audited allocation. Under
+[ADR 0020](adr-0020-genesis-and-monetary-policy.md), one author assembles
+genesis from independently supplied public records without a joint ceremony.
+Independent operators verify the result before activation. Test data
+directories, keys, balances, contracts, governance decisions and
+checkpoints cannot be promoted or imported.
 Genesis must bind the same qualified execution rules and limits. A material
 change requires renewed qualification. Keep `mainnet` blocked until the
 [Phase 10](../roadmap.md#phase-10--commercial-mainnet-readiness) decision.
@@ -58,7 +61,7 @@ Preserve a single deterministic state transition, authenticated history,
 bounded storage and atomic publication across both generations. Select
 history by network, finalized height, version and rule hash. Keep executable
 content outside native authority. Define VM gas, isolation, new roots,
-token semantics, fee disposition, archival obligations and migration in
+token semantics, the full burn of charged fees, archival obligations and migration in
 a separately versioned specification. The [architecture review](../architecture/programmable-l1.md)
 records design constraints, open choices and required evidence. It changes
 neither V1 validity nor the [development runtime](adr-0016-runtime-binary-profile.md).

@@ -96,7 +96,16 @@ independent work. Proposing, voting, holding stake and earning a validator
 score confer no additional share of the cooperative budget. Work cannot
 increase consensus weight or confer governance votes.
 
-Each participant qualifies in **successive, nonoverlapping hours** of
+Under [ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md),
+verified validator service has a separate 40% annual allocation. The
+9,600,000 NODO reserve for those payments has no voting power. Only
+active principal in distinct validator lots can back votes. The founding
+stake has a cumulative withdrawal limit in addition to ordinary liability
+holds. Exiting, rotating keys or splitting lots cannot accelerate it.
+The creator lock contributes no weight. Only released funds may enter
+the ordinary staking process.
+
+Each protection participant qualifies in **successive, nonoverlapping hours** of
 verified coverage, each lasting 3,600 seconds in finalized protocol time.
 Completing the first hour does not unlock payment for subsequent partial
 hours. A participant who stops after 8 hours and 59 minutes keeps
@@ -104,8 +113,8 @@ eligibility for eight hours.
 For each interval of the unfinished ninth hour, distribute the provisional
 share in proportion to the accepted work of other contributors in that
 interval who completed their corresponding cycles. Rejected proofs never
-create a share to redistribute. If nobody qualifies, leave the amount
-unissued. The unfinished time cannot carry into a new session.
+create a share to redistribute. If nobody qualifies, the authorization
+expires without payment. The unfinished time cannot carry into a new session.
 
 Once the hour is complete and the interval's evidence has closed, the
 participant earns the base share. Another participant's hour may have

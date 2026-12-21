@@ -1,5 +1,41 @@
 # Monetary Policy
 
+## Selected successor policy
+
+[ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md) defines the
+candidate economic rules for a fresh commercial V2 genesis. They still
+require implementation, independent review and qualification. A test
+network, a restored directory and a V1 upgrade cannot trigger this grant.
+
+| Quantity | Selected limit |
+| --- | --- |
+| Genesis | Exactly 24,000,000 NODO, including all restricted principal |
+| Network reserves | 12,000,000 for protection and 9,600,000 for validator service, both without spending keys |
+| Creator | 1,200,000 locked for four years, then 7,300 daily installments over at least twenty years |
+| Bootstrap operators | 1,197,600 locked as stake and 2,400 liquid for initial operations |
+| Treasury at genesis | Zero |
+| Annual authorization | 3% of genesis in year one, falling 0.25 percentage points each year to 0.50% from year eleven |
+| Budget split | 50% protection, 40% validator duties, 10% treasury |
+| Charged fees | Fully burned |
+
+The [annual table](../spec/adr-0020-genesis-and-monetary-policy.md#annual-authorization)
+sets a ceiling on combined rewards and treasury funding. In year one,
+360,000 NODO of verified protection and 288,000 of consensus duties
+could come entirely from reserves. Up to 72,000 could be newly issued for
+approved treasury needs. With full use, no burns and no unsettled amounts,
+total supply would end year one at **24,072,000**, with the two reserves
+holding **20,952,000**. The creator would still have zero released.
+
+After a service reserve runs out, the same budget can fund qualified
+service through fresh issuance. The long-term combined annual ceiling is
+120,000 NODO. A year has 31,536,000 seconds of authenticated protocol time.
+The creator and founding principal locks use a separate progress limit
+to prevent a single large release after a halt. The [creator release test](../spec/adr-0020-genesis-and-monetary-policy.md#creator-release-schedule)
+can defer an installment indefinitely when active stake is too low.
+Unused service allowances expire.
+No payment depends on a market price, external customer or a guaranteed
+return. See the [supply audit](coin-lots.md#successor-genesis-and-reserve-audit).
+
 ## Development policy
 
 [RuntimeMonetaryValidation](../../src/node/RuntimeMonetaryValidation.cpp)
@@ -84,12 +120,13 @@ See [staking and rewards](staking-rewards-and-penalties.md).
 
 [ADR 0018](../spec/adr-0018-cooperative-protection.md) defines the
 allocation rules for [Proof of Protection](../overview/proof-of-protection.md).
-Each work interval has a maximum budget within the network's authorized
-issuance. Cooperative protection includes any eligible archival service.
+Each work interval has a maximum budget within the protection allocation.
+Cooperative protection includes any eligible archival service.
 Its budget, consensus and other allocations share one overall limit.
 An accepted proof
-can earn credit once across all services. Neither fee burns nor treasury
-balances authorize extra issuance.
+can earn credit once across all services. Each payment records reserve
+debits and any authorized new issuance separately. Neither fee burns nor
+treasury balances authorize extra issuance.
 
 Bind each interval to the policy and budget that applied when the work
 occurred. Keep enough headroom for unresolved shares across epoch and
@@ -138,6 +175,7 @@ pending fees and the separate check on each original stake.
 ## Open work
 
 The development emission policy still differs from the genesis issuance
-schedule in [Protocol V1](../spec/protocol-v1.md). Production parameters,
-historical penalty liability, receipt-level slash audits and treasury
-destination rules remain in [roadmap phases 6 and 7](../roadmap.md).
+schedule in [Protocol V1](../spec/protocol-v1.md). V1 retains its finite
+schedule to treasury. [Roadmap phases 6 and 7](../roadmap.md) cover both
+profiles separately, including successor allocation, release timing,
+historical penalty liability, receipt audits and treasury restrictions.

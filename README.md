@@ -43,9 +43,17 @@ execution and sampling published data. The client can wait when there
 is no useful demand. Verified work in complete individual hours shares
 a capped budget.
 Leaving after 8 hours and 59 minutes preserves eight hours. The remaining
-share goes to others who qualified during the same intervals, or stays
-unissued if nobody qualified. [ADR 0018](docs/spec/adr-0018-cooperative-protection.md)
+share goes to others who qualified during the same intervals, or expires
+unpaid if nobody qualified. [ADR 0018](docs/spec/adr-0018-cooperative-protection.md)
 describes the proposal. The current binary has no such earning mode.
+
+The [successor funding plan](docs/spec/adr-0020-genesis-and-monetary-policy.md)
+sets a 24 million NODO genesis cap. Two service reserves without withdrawal
+keys hold 90%. The creator grant locks 5% for four years, followed by at
+least twenty years of daily installments subject to active stake coverage.
+Initial validator stake and operating lots account for the remaining 5%.
+One author can prepare genesis from public records. Independent operators
+must verify it before activation. These rules await implementation and review.
 
 The repository currently provides a development runtime with localnet, testnet-candidate tooling, P2P transport, storage and replay checks, and governance and treasury evidence. Mainnet is blocked. The node does not run smart contracts.
 

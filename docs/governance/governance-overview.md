@@ -31,6 +31,18 @@ Approved proposals take one of three paths.
   `GOVERNANCE_EXECUTE` transaction must satisfy the timelock and
   [spending policy](../treasury/treasury-policy.md).
 
+## Successor limits
+
+[ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md) keeps the
+genesis allocation, service reserves and creator lock outside ordinary
+parameter and spending proposals. No author, emergency signer, vote or
+contract can appoint a reserve owner, redirect principal, accelerate the
+grant, change its beneficiary or create a second grant. A treasury vote
+is subject to the [successor limits](../treasury/treasury-policy.md#successor-treasury-limits).
+A policy change for future budgets requires a versioned protocol review,
+independent economic analysis and delayed activation. Preserve prior
+commitments and the original lock through upgrades and recovery.
+
 ## Scope
 
 The [lifecycle audit](lifecycle-audit.md) reconstructs evidence for

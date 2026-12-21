@@ -87,8 +87,8 @@ continues. Every hour has to qualify separately.
 
 The unfinished share goes to other participants **in proportion to their
 eligible work during the same short intervals**. A later arrival cannot
-collect it. If nobody else qualifies for an interval, its allocation stays
-unissued. A lone contributor who stops after 59 minutes earns zero.
+collect it. If nobody else qualifies for an interval, its allocation expires
+unpaid. A lone contributor who stops after 59 minutes earns zero.
 
 The proposed payment schedule credits the basic share for each completed
 hour once its evidence is final. A second credit settles any redistribution
@@ -99,10 +99,17 @@ when another participant leaves early.
 
 ## A shared budget
 
+[ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md#annual-authorization)
+assigns half the annual budget to all five protection services together.
+The first-year maximum is 360,000 NODO. Verified payments draw first from
+the 12,000,000 NODO protection reserve. The creator and the treasury
+cannot withdraw from it. An unused allowance expires without moving
+principal or creating money.
+
 The protocol authorizes a maximum amount for each short interval. Valid
 work releases that budget in proportion to a published target, up to the
 cap. A sole qualifying contributor who meets the target receives the full
-amount. Below the target the unused portion stays unissued. Above the
+amount. Below the target the unused portion expires. Above the
 target contributors share the same capped amount.
 
 Suppose a group meets the target for an interval with a budget of 100 NODO.

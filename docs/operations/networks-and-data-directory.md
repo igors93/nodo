@@ -48,6 +48,37 @@ The localnet genesis timestamp is ahead of some host clocks. Use the example's
 explicit, increasing test timestamps. A successful startup alone does not
 show that the node can finalize a block.
 
+## Single-author genesis for the successor
+
+This is the planned [ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md)
+workflow. The current CLI has no commercial genesis command. One person
+can prepare a draft alone and assemble the final file offline from public
+records. Nobody needs to attend a joint ceremony.
+
+1. Prepare the public network manifest. Pin the qualified rules, launch
+   time, creator wallet, grant schedule, reserve purposes and exact funding
+   rows. Verify the creator address and test its backup offline.
+2. Collect public operator records asynchronously. Each independent
+   operator generates its own keys and supplies signed ownership evidence,
+   validator credentials, operating address, principal and proof of possession.
+   Bind each record to its network and allocation. No operator sends a
+   private key, seed, password or signing device to the author.
+3. One author sorts the records canonically, checks totals and unique lots
+   and validates each proof. Compare the result with the approved manifest.
+   The creator wallet signs those exact canonical inputs. Publish the signed
+   document and reproducible inputs after approval. Reject missing operators,
+   extra funds, changed addresses, backdated time and test identities.
+   A partial draft cannot be installed as a production genesis.
+4. Independent operators regenerate the bytes and compare the approved
+   digest, rule hash, state roots, bootstrap voting weights, vesting state
+   and initial balances. Pin the same identity before starting. Rebuilding
+   a file never awards the builder another allocation.
+
+Single-author assembly conveys no authority over service reserves. Production
+still needs the [Phase 10 checks](../roadmap.md#phase-10--commercial-mainnet-readiness)
+and independent voting weight. A lone operator can use localnet for development.
+The following procedure describes today's separate development profile.
+
 ## testnet-candidate genesis ceremony
 
 Each bootstrap operator first follows

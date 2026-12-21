@@ -20,7 +20,7 @@ RPC, plugins and local configuration cannot supply execution rules.
 | [V1 codec](../../src/serialization/V1CanonicalCodec.cpp), [upgrade reference](../../src/consensus/V1UpgradeSchedule.cpp) and [closed dispatch](../../src/consensus/V1FixedFunctionPolicy.cpp) | Keep historical decoders and signing domains immutable. Derive the allowed version and exact hashes from finalized history before accepting a header. Validate every embedded object under its own historical context. | 2.1, 2.13, 7.1 |
 | [Transaction router](../../src/core/TransactionExecutionRouter.cpp), [domain executor](../../src/node/ProtocolTransactionDomainExecutor.cpp) and [block pipeline](../../src/node/RuntimeBlockPipeline.cpp) | Replace development shortcuts with one checked transition for building, validating, replaying and importing. Use a bounded transactional view and discard failed previews. Only the native pipeline can publish state. | 3.1, 3.6, 3.10–3.14, 4.8 |
 | [Domain codec](../../src/node/ProtocolDomainCodec.cpp) and [state root](../../src/core/StateRootCalculator.cpp) | Keep logical keys, proofs and root algorithms independent of disk layout. The development account tree and domain hashes cannot stand in for V1's 13 ordered domains. Compare incremental updates against full reconstruction. | 1.9, 3.15–3.19, 5.3, 5.10 |
-| [Resource meter](../../src/economics/V1ResourceFee.cpp) and [monetary validation](../../src/node/RuntimeMonetaryValidation.cpp) | Bind prices and limits to historical rules. Reconcile receipts, authorized issuance, burns and locked lots independently at each height. Bound every native handler even in the absence of user traffic. | 3.12, 3.16, 3.18, 6.1–6.10 |
+| [Resource meter](../../src/economics/V1ResourceFee.cpp) and [monetary validation](../../src/node/RuntimeMonetaryValidation.cpp) | Bind prices and limits to historical rules. Reconcile receipts, reserve debits, authorized issuance, burns and locked lots independently at each height. Bound every native handler even in the absence of user traffic. | 3.12, 3.16, 3.18, 3.22, 6.1–6.14 |
 | [History migration](../../src/node/history/StorageMigration.cpp), [RPC](../../src/node/NodeRpcServer.cpp) and [network profiles](../../src/config/NetworkProfileRegistry.cpp) | Separate local schema upgrades from consensus transitions. Expose bounded snapshots of finalized state to readers. Authenticate every checkpoint and isolate network identities. | 3.9, 3.15, 5.3–5.10, 8.1–8.5 |
 
 These are obligations on the actual consuming paths. V1 needs no VM adapter
@@ -131,8 +131,11 @@ plus any separately specified charge. Compute
 `chargedGas × price` once. Under [EIP-1559](https://eips.ethereum.org/EIPS/eip-1559)
 the observable upfront gas debit is `gasLimit × price`. Refund unused
 gas at that price. Test the balance visible inside calls. Specify integer
-base-fee evolution, caps, refund order, burn and tip recipients, rounding,
-overflow and failed-call fees. Preserve V1's full burn on historical replay.
+base-fee evolution, caps, refund order, rounding, overflow and failed-call
+fees. Under [ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md)
+burn the full charge, including any priority component. No proposer or
+treasury credit follows from gas. Document this difference from Ethereum.
+Preserve V1's full burn on historical replay.
 Every V2 debit needs exactly one destination or recorded burn. Map each
 signature, byte, read, write, proof and storage expansion to its charge and
 hard limit. Bound aggregate block cost independently of gas refunds.
@@ -140,8 +143,10 @@ hard limit. Bound aggregate block cost independently of gas refunds.
 **Preferred model to test.** Use a native reserve for NODO exposed to the
 execution domain. Only explicitly authorized deposits of spendable lots
 enter it. Exclude staking, unbonding, proposal deposits, treasury and
-provider bonds. A withdrawal consumes the execution claim once and creates
-a traceable native lot for an explicit destination. Specify a bounded,
+provider bonds. Also exclude both native service reserves, the creator
+lock and restricted bootstrap exits. A withdrawal consumes the execution
+claim once and creates a traceable native lot for an explicit destination.
+Specify a bounded,
 authenticated reserve ledger with origin commitments, replay protection,
 receipt IDs and deterministic consolidation. Avoid scanning all deposit lots
 to pay a fee or redeem a claim. Reject a model that loses provenance.
@@ -152,7 +157,8 @@ and aggregate deltas incrementally. Compare with an independent full
 reconstruction in audits and recovery.
 
 - `live native supply = genesis + authorized mint - non-slash burns - effective slash burns`.
-  Include the reserve once in live native holdings.
+  Count the execution reserve once, separately from both service reserves
+  and the creator lock. A release of principal has zero issuance delta.
 - `reserve in native raw units × scale = sum of execution balances + burn remainder`.
   These amounts partition the reserve. Never add them to supply again.
   The committed, unspendable remainder starts at zero and stays below
@@ -166,10 +172,10 @@ with the sender. They can withdraw two raw units and retain 9,999,999,999
 subunits. Never round up, erase dust or burn a fraction
 of a native lot. One candidate requires prices settled natively, expressed
 in execution subunits per gas, to be multiples of the scale, including
-base-fee updates and tips. Test minimum prices, fragmentation, wallet
-compatibility, overflow, failed withdrawals and conservation before fixing
-the scale. Specify reserve debits for every
-native payout or burn and count execution-internal tips only once.
+base-fee updates and charged priority components. Test minimum prices,
+fragmentation, wallet compatibility, overflow, failed withdrawals and
+conservation before fixing the scale. Specify reserve debits for every
+native payout or burn and reconcile the entire charge once.
 
 Test forced transfers to reserved destinations and
 [creation and self-destruction](https://eips.ethereum.org/EIPS/eip-6780)
@@ -250,7 +256,10 @@ Unsupported nodes halt at activation. Recovery cannot rewind finality.
 **Fresh commercial network.** Independently rehearse the V2 genesis
 schema, network identifiers, keys, allocation, native security parameters,
 rule hashes, execution initialization and first contract deployment.
-Reject test-network authorizations and checkpoints. Verify the ceremony
-imports no test keys or allocations. Publish separate genesis and upgrade
+Reject test-network authorizations and checkpoints. Reproduce the
+[single-author assembly](../operations/networks-and-data-directory.md#single-author-genesis-for-the-successor)
+without importing test keys or allocations. Check the four-year creator
+lock, both service reserves and zero opening treasury. The upgrade path
+cannot recreate any fresh allocation. Publish separate genesis and upgrade
 fixtures, build digests, measurements and audit reports. Both paths must
 pass [Phases 9A–10](../roadmap.md) before any commercial use.

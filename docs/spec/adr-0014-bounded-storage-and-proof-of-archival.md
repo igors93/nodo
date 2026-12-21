@@ -516,7 +516,8 @@ hour of coverage.
 
 Roadmap 6.11 applies the [cooperative protection rules](adr-0018-cooperative-protection.md)
 once per accepted contribution. The interval budget and useful work
-target apply under the global issuance cap. There is no second archival
+target apply under the [global funding cap](adr-0020-genesis-and-monetary-policy.md#annual-authorization).
+There is no second archival
 payment at the end of a custody epoch. Each participant must complete
 successive individual cycles of 3,600 seconds of verified coverage in
 finalized protocol time. Closing a partial cycle leaves earlier completed
@@ -524,7 +525,7 @@ cycles intact. Credit the basic share after that hour's evidence closes.
 Settle the supplement when all overlapping cycles for the affected
 interval are decided. Redistribute the partial
 cycle's share in proportion to the eligible work in that same interval.
-If nobody qualifies, leave the amount unissued. An incomplete cycle alone
+If nobody qualifies, the authorization expires unpaid. An incomplete cycle alone
 does not justify a bond penalty or cancel a custody obligation.
 
 The [archival reward calculator](../../src/economics/ArchivalRewardSchedule.cpp)

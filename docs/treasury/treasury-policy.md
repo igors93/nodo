@@ -17,10 +17,26 @@ plan from the genesis allocation and validator reward data. A planned
 grant alone authorizes neither a spend nor a mint.
 
 The [cooperative protection proposal](../spec/adr-0018-cooperative-protection.md)
-uses a distinct authorization within the issuance limit. When an hour
+uses a distinct authorization within the service budget. When an hour
 is incomplete, its provisional share stays within the original interval
-for eligible peers. If none qualify, the share expires unissued. Neither
+for eligible peers. If none qualify, the share expires unpaid. Neither
 outcome moves treasury funds.
+
+## Successor treasury limits
+
+[ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md#funding-order)
+opens the treasury at zero. Neither the creator nor the genesis author
+has a treasury spending key. The service reserves and creator lock are
+outside governance spending authority.
+
+Treasury funding requires an approved, timelocked need, evidence of the
+deliverable and room under both the elapsed 10% allocation and a 72,000
+NODO balance limit. Fund development, maintenance, infrastructure,
+independent reviews and research through published milestones. Bind
+each authorization to one approval and count pending funding against
+both limits. Reject unsolicited credits. Spending a funded lot cannot
+reopen its issuance allowance. Every payment still requires recipient,
+freeze, balance and execution checks. Unused funding authority expires.
 
 ## Spending path
 

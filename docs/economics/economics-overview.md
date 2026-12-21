@@ -26,6 +26,25 @@ An implementation must select the rules that governed the finalized
 height. A later activation cannot reprice past work or grant retroactive
 rewards for old validator records.
 
+## Who can use the genesis funds?
+
+The [successor allocation](../spec/adr-0020-genesis-and-monetary-policy.md#genesis-balance-sheet)
+sets a genesis cap of 24 million NODO. The protocol holds 90% for verified
+services without a withdrawal key. The creator wallet receives a 5% grant
+with [four locked years and at least twenty years of daily releases](../spec/adr-0020-genesis-and-monetary-policy.md#creator-release-schedule).
+Low active stake pauses the grant without a catch-up payment.
+The other 5% covers initial locked validator principal and 2,400 liquid
+NODO for startup. The treasury starts empty.
+
+One author can [assemble genesis offline](../operations/networks-and-data-directory.md#single-author-genesis-for-the-successor).
+The author receives no authority over reserves or consensus. Independent
+operators verify the allocation before launch.
+
+Of each [annual limit](monetary-policy.md#selected-successor-policy), 50%
+supports all protection services, 40% supports verified consensus duties and
+10% limits treasury funding. Release existing service principal first.
+Only an authorized shortfall or approved treasury funding can grow supply.
+
 ## Economic domains
 
 | Area | Runtime evidence | Open work |

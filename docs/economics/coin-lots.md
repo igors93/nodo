@@ -80,6 +80,39 @@ aggregate cannot excuse an incorrect owner, nonce or proposal payment.
 these checks through voting, finalization, peer import, reload and
 [checkpoint installation](../development/sync-pruning-snapshots.md#bootstrap-from-a-checkpoint).
 
+## Successor genesis and reserve audit
+
+For [ADR 0020](../spec/adr-0020-genesis-and-monetary-policy.md), distinguish
+restricted native holdings by purpose and origin. The service reserves
+have no spendable address. The creator lock has a fixed future beneficiary.
+The initial validator principal has individual owners. Reject overlapping
+IDs, missing principal and any extra allocation even if the total matches.
+At every finalized height independently reproduce the following identity.
+
+```text
+24,000,000 NODO + cumulative fresh issuance - all burns
+    = ordinary liquid balances + treasury + all locked validator principal
+    + proposal deposits + custody bonds + native backing of VM balances
+    + remaining protection reserve + remaining validator service reserve
+    + remaining creator lock
+```
+
+Use raw units throughout and count each holding in one category only.
+Include inactive, pending and unbonding stake and restricted exit balances.
+Count effective slashes once among burns. A VM claim is already backed
+by the execution reserve. Pending budgets and fractional obligations
+encumber backing without adding to supply.
+
+For each service, reconcile initial principal with outstanding principal
+plus all reserve debits. Prove that each settled credit equals its reserve
+debit plus any separately authorized mint. Require a single receipt binding
+both sources to that payment. A treasury spend consumes treasury lots.
+For the creator, reconcile outstanding principal plus cumulative releases
+to 1,200,000 NODO even after transfers or burns of released lots.
+An installment consumes existing principal and can never create issuance.
+Restore all source totals, time and release cursors, lot links, pending
+credits and consumed IDs from checkpoints. Compare them with full replay.
+
 ## Cooperative protection credits in the proposed successor
 
 Under [ADR 0018](../spec/adr-0018-cooperative-protection.md), an estimate
@@ -96,7 +129,7 @@ in a different batch. A recipient with no prior lots must be able to
 receive a first credit. A zero payment creates no lot.
 
 Replay must reconstruct eligibility and amounts from the committed work
-history, match credits to the [issuance budget](monetary-policy.md#emission-principle)
+history, match credits to the [service budget](monetary-policy.md#emission-principle)
 and reconcile the resulting owner balances and supply. Recovery and
 checkpoint import must preserve both pending cycles and consumed
 authorizations. The development validator reward bundle remains specific
