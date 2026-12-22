@@ -1178,27 +1178,41 @@ def pause_case():
     audit_verifier = r2.services[AUDIT]["verifier"]
     repair_verifier = r2.services[REPAIR]["verifier"]
     h = 50
-    sc.add(h, pause(cx, r2, AUDIT, audit_verifier, h - 1, 1, [v[0], v[1]]), "INCONSISTENT",
-           "67 of 100 weight from one operator")
-    sc.add(h, pause(cx, r2, AUDIT, audit_verifier, h - 1, 1, [v[1], v[2], v[3]]),
-           "INCONSISTENT", "exactly 60 of 100 weight")
-    sc.add(h, pause(cx, r2, AUDIT, audit_verifier, h - 1, 1, [v[0], v[1], v[2]],
-                    sign_with={v[2]["id"]: v[3]["key"]}), "BAD_SIGNATURE")
-    sc.add(h, pause(cx, r2, AUDIT, audit_verifier, h - 2, 1, [v[0], v[1], v[2]]), "STALE",
-           "parent is not the header at h-1")
-    sc.add(h, pause(cx, r2, AUDIT, audit_verifier, h - 1, 2, [v[0], v[1], v[2]]),
-           "INCONSISTENT", "registry sequence skips 1")
-    sc.add(h, pause(cx, r2, AUDIT, binding(label("unknown"), 1, label("d")), h - 1, 1,
-                    [v[0], v[1], v[2]]), "UNKNOWN_REFERENCE", "unregistered verifier")
-    sc.add(h, pause(cx, r2, AUDIT, audit_verifier, h - 1, 1, [v[0], v[1], v[2]],
-                    effective=h + 2), "MALFORMED", "effective height is the parent plus two")
-    sc.add(h, pause(cx, r2, AUDIT, audit_verifier, h - 1, 1, [v[0], v[2], v[3]]))
-    sc.add(h, pause(cx, r2, REPAIR, repair_verifier, h - 1, 2, [v[0], v[1], v[2]]), "LIMIT",
-           "one pause per height")
-    sc.add(h + 1, pause(cx, r2, AUDIT, audit_verifier, h, 2, [v[0], v[1], v[2]]), "STALE",
-           "already paused")
-    sc.add(h + 1, pause(cx, r2, REPAIR, repair_verifier, h, 2, [v[0], v[1], v[2]]))
+
+    def batch(service, verifier, parent, sequence, approvers, effective, **extra):
+        return pause(cx, r2, service, verifier, parent, sequence, approvers, effective=effective,
+                     **extra)
+
+    # Approvals accumulate in batches: AUDIT takes effect at 51 and REPAIR at 52.
+    sc.add(40, batch(AUDIT, audit_verifier, 39, 1, [v[0], v[1]], 51),
+           note="67 of 100 weight from one operator stays pending")
+    sc.add(41, batch(AUDIT, audit_verifier, 39, 1, [v[1], v[2]], 51), "CONFLICT",
+           "v1 already approved this decision")
+    sc.add(41, batch(AUDIT, audit_verifier, 39, 1, [v[2]], 51,
+                     sign_with={v[2]["id"]: v[3]["key"]}), "BAD_SIGNATURE")
+    sc.add(41, batch(AUDIT, audit_verifier, 39, 1, [v[2]], 51,
+                     evidence_commitment=label("other-evidence")), "CONFLICT",
+           "a second undecided decision for the binding")
+    sc.add(41, batch(REPAIR, repair_verifier, 40, 2, [v[2]], 52), "INCONSISTENT",
+           "registry sequence skips 1")
+    sc.add(41, batch(AUDIT, binding(label("unknown"), 1, label("d")), 39, 1, [v[2]], 51),
+           "UNKNOWN_REFERENCE", "unregistered verifier")
+    sc.add(41, batch(AUDIT, audit_verifier, 41, 1, [v[2]], 51), "STALE",
+           "the parent is not below the inclusion height")
+    sc.add(41, batch(AUDIT, audit_verifier, 39, 1, [v[2]], 168), "MALFORMED",
+           "a window of 129 heights")
+    sc.add(41, batch(AUDIT, audit_verifier, 39, 1, [v[2]], 51),
+           note="87 of 100 weight from two operators approves")
+    sc.add(41, batch(REPAIR, repair_verifier, 40, 2, [v[0], v[1], v[2]], 52), "LIMIT",
+           "one pause record per height")
+    sc.add(42, batch(AUDIT, audit_verifier, 39, 1, [v[3]], 51), "STALE",
+           "the decision is already approved")
+    sc.add(42, batch(REPAIR, repair_verifier, 41, 1, [v[1], v[3]], 52), "STALE",
+           "registry sequence 1 is spent")
+    sc.add(42, batch(REPAIR, repair_verifier, 41, 2, [v[1], v[3]], 52))
+    sc.add(43, batch(REPAIR, repair_verifier, 41, 2, [v[0]], 52))
     sc.add(h + 1, audit(6, 5), "PAUSED", "new work through the paused verifier")
+    sc.add(h, audit(6, 6, lane=1), note="AUDIT is not paused before its effective height")
     sc.add(h + 3, coverage(cx, r2, jf, df, CHECKER, out_f, path=2))
     sc.add(h + 4, coverage(cx, r2, jg, dg, CHECKER, out_g), "PAUSED", "the primary path is paused")
     sc.add(h + 4, coverage(cx, r2, jg, dg, CHECKER, out_g, path=2))
@@ -1217,6 +1231,33 @@ def pause_case():
     sc.add(73, assignment(cx, r2, need_transition(40), EXECUTION, inputs_execution(cx, 40), ben,
                           work, session, 0, 20, 3, lane=1))
     sc.add(80, stop(cx, r2, session, ben, ben, 1, 79))
+    return sc
+
+
+def pause_threshold():
+    validators = []
+    for index in range(3):
+        key = Key(f"equal-validator-{index}")
+        validators.append({"id": H("VALIDATOR", key.public), "key": key, "weight": 33,
+                           "operator": label(f"equal-operator-{index}")})
+    v = sorted(validators, key=lambda entry: entry["id"])
+    r2 = Rule("threshold", 2, 0)
+    cx = Context(rules=[r2], validators=validators)
+    sc = Scenario("pause-threshold", cx, "Exactly two thirds of the weight never approves. A "
+                  "lapsed decision frees its binding and a later decision approves in two "
+                  "batches.")
+    verifier = r2.services[AUDIT]["verifier"]
+    sc.add(10, pause(cx, r2, AUDIT, verifier, 9, 1, [v[0], v[1]], effective=12),
+           note="66 of 99 weight is exactly two thirds")
+    sc.add(11, pause(cx, r2, AUDIT, verifier, 9, 1, [v[1]], effective=12), "CONFLICT",
+           "a counted validator")
+    sc.add(12, pause(cx, r2, AUDIT, verifier, 9, 1, [v[2]], effective=12), "OUTSIDE_WINDOW",
+           "the decision lapsed at its effective height")
+    sc.add(13, pause(cx, r2, AUDIT, verifier, 12, 1, [v[0], v[1]], effective=20),
+           note="the lapsed decision no longer blocks the binding")
+    sc.add(14, pause(cx, r2, AUDIT, verifier, 12, 1, [v[2]], effective=20))
+    sc.add(15, pause(cx, r2, AUDIT, verifier, 14, 2, [v[0], v[1], v[2]], effective=20), "STALE",
+           "the binding is already paused")
     return sc
 
 
@@ -1446,6 +1487,17 @@ def malformed(valid, cx):
         "contradiction 5")
     add("coverage-result", coverage(cx, r1, fake, fake, Key("mf-checker"), label("o"),
                                     result=3).bytes, "result 3")
+    many = [{"id": label(f"many-{i}"), "key": ben, "weight": 1, "operator": label("op")}
+            for i in range(129)]
+    audit_binding = r2.services[AUDIT]["verifier"]
+    add("pause-129-approvals", pause(cx, r2, AUDIT, audit_binding, 10, 1, many).bytes,
+        "129 approvals in one batch")
+    add("pause-no-approvals", pause(cx, r2, AUDIT, audit_binding, 10, 1, []).bytes,
+        "empty batch")
+    add("pause-window-1", pause(cx, r2, AUDIT, audit_binding, 10, 1, many[:1],
+                                effective=11).bytes, "window of one height")
+    add("pause-window-129", pause(cx, r2, AUDIT, audit_binding, 10, 1, many[:1],
+                                  effective=139).bytes, "window of 129 heights")
     add("recovery-same-operator", recovery(cx, r2, 1, 1, obj, 0, label("op"), label("op"),
                                            Key("mf-checker")).bytes, "same operator")
     add("recovery-build-segment", recovery(cx, r2, 1, 1, obj, 0, label("op"), label("op2"),
@@ -1587,7 +1639,7 @@ def selection_vectors():
 
 def make():
     scenarios = [cpu_hour(), admission(), renewal_gap(), capacity(), slot_evidence(),
-                 profiles(), pause_case(), archive()]
+                 profiles(), pause_case(), pause_threshold(), archive()]
     cx = Context(rules=[Rule("p1", 1, 0)])
     valid = codec_vectors(scenarios)
     return {

@@ -106,15 +106,19 @@ Keep the checker independent of the node and any future vector generator.
 
 Roadmap 2.14 adds [successor evidence vectors](../spec/protection-evidence-vectors.md).
 A hand-written writer states each decision. An independent
-standard-library checker and the C++ gate must reproduce the 1,146
+standard-library checker and the C++ gate must reproduce the 1,156
 admission decisions and transcripts. A probe compares both decoders on
-2,816 mutated inputs. CTest restarts every scenario from durable
+2,820 mutated inputs. CTest restarts every scenario from durable
 snapshots, injects interrupted writes and replays the fuzz corpus. These
 tests authenticate and deduplicate evidence. They neither verify real
 service proofs nor settle credits.
 
-Roadmap 1.21 needs separate [hybrid archival cases](../spec/adr-0023-hybrid-archival.md#decision-examples-for-qualification).
-Check the last attempt, cooldown equality, late results and independent
+For roadmap 1.21 run `python -B scripts/verify_hybrid_archival_vectors.py -v`.
+It recomputes the [132 hybrid archival cases](../spec/hybrid-archival-vectors.md)
+for rounds, reviews, races, helpers, checkers, latency, pause batches,
+packages, recovery windows and activation from the frozen
+[profile](../spec/hybrid-archival.md). Implementation trials must still
+check the last attempt, cooldown equality, late results and independent
 repair racing a new reservation. Repeat a pause at every job stage,
 including a timestamp jump across a dispute cutoff. Compare direct
 execution, restored state and replay for prior credits and pending work.

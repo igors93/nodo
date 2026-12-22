@@ -5,8 +5,8 @@ It fixes the demand and evidence predicates for the isolated successor.
 The common specification governs admission, deadlines, disputes, scoring
 and settlement. [ADR 0019](adr-0019-protection-work.md) explains the
 purpose of each service. [ADR 0023](adr-0023-hybrid-archival.md) adds
-the proposed 1.21 rules for persistent needs, helper duties, protocol
-packages and selective suspension. The 1.18 profile uses round zero only.
+the 1.21 rules for persistent needs, helper duties, protocol packages
+and selective suspension, frozen in the [qualification profile](hybrid-archival.md). The 1.18 profile uses round zero only.
 V1 has no such tasks or payments.
 
 ## From finalized facts to demand

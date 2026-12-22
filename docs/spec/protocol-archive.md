@@ -5,8 +5,10 @@ This successor requirement extends the custody scope of
 and tools needed to interpret the chain as well as the chain's original
 bytes. A new operator must be able to recover and verify history with
 the project repository, package registries, release servers and original
-authors unavailable. These are qualification requirements. The current
-node provides no such end-to-end guarantee.
+authors unavailable. These are qualification requirements. The 1.21
+[qualification profile](hybrid-archival.md#protocol-packages-and-recovery)
+freezes the inventory, window and drill checks. The current node provides
+no such end-to-end guarantee.
 
 ## What the network keeps
 

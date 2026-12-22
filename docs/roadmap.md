@@ -21,8 +21,8 @@ services, their evidence and how finalized history creates demand.
 The [participant guide](overview/proof-of-protection.md) explains the
 work and the 8h59 example. Item 1.18 fixes the
 [reference rules](spec/cooperative-protection.md). Item 2.14 implements
-the [evidence codecs and admission](spec/protection-evidence.md) and waits
-for 1.21 to close. Items 3.21 and 5.11 remain open for the isolated successor. Items 6.4,
+the [evidence codecs and admission](spec/protection-evidence.md). Items
+3.21 and 5.11 remain open for the isolated successor. Items 6.4,
 6.9 and 6.11 implement and audit the economic rules. Items 7.1 and 8.8
 cover migration and the client. Repeat qualification in 9A–10. Preserve
 completed V1 work and historical replay. No V1 wire or reward change is
@@ -30,8 +30,9 @@ implicit in these additions.
 
 **Hybrid archival.** [ADR 0023](spec/adr-0023-hybrid-archival.md)
 pairs continuous bonded custody with temporary assistance under the
-same protection budget. Item 1.21 reviews unresolved needs, verification
-duties, selective pauses and the [protocol archive](spec/protocol-archive.md).
+same protection budget. Item 1.21 freezes the [qualification profile](spec/hybrid-archival.md)
+for unresolved needs, verification duties, selective pauses and the
+[protocol archive](spec/protocol-archive.md).
 Items 5.9, 6.9, 7.1, 7.10 and 8.5 must demonstrate independent recovery
 and continuity. This adds no pruning authority.
 
@@ -649,7 +650,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   require 2.16, 5.12, 6.15, 8.10–8.12 and 9C–9D. The external Phase 1
   review remains a separate exit requirement.
 
-- [ ] **1.21 · Critical · Qualify hybrid archival and service continuity.**
+- [x] **1.21 · Critical · Qualify hybrid archival and service continuity.**
   Review [ADR 0023](spec/adr-0023-hybrid-archival.md) and the
   [protocol archive](spec/protocol-archive.md) against 1.17–1.20.
   Keep the 1.18 vectors reproducible. Publish separate, independently
@@ -664,6 +665,22 @@ phase gate. Each unresolved contradiction below blocks that gate.
   equality and offline replay. Reject activation without evidence of
   affordable continuous custody, including periods with no paid hours.
   No change to V1.
+
+  *Completed for Phase 1 design only.* The [qualification profile](spec/hybrid-archival.md)
+  records the review against 1.17–1.20 and freezes rounds, reviews,
+  helper units, checker independence, review latency, storage, checker
+  overhead and an added capacity reservation. A supermajority pause of a
+  9,619-member set needed one record of about 641 KB, beyond the 1.18
+  reservation. Approvals now arrive in batches of 128 within at most 127
+  heights. The profile fixes package inventories, recovery windows,
+  offline drills and an activation test that requires committed
+  continuity funding without counting paid hours. The [worked cases](spec/hybrid-archival-vectors.md)
+  and [132 fixed vectors](spec/hybrid-archival-vectors.json) have an
+  [independent checker](../scripts/verify_hybrid_archival_vectors.py) in
+  CI. The 1.18 vectors and the published joint capacity table are
+  unchanged. Profile 2 of the [2.14 codecs](spec/protection-evidence.md)
+  adopts the pause batches. Live custody, recovery, suspension and
+  offline builds remain in 5.9, 6.9, 7.1, 7.10 and 8.5.
 
 **Exit gate:**
 - Specification v1 is published under `docs/spec/` with test vectors.
@@ -929,7 +946,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Queue selection and expiry remain in 4.9, reproposals in 4.1 and blocking
   writes in 5.1. Depends on 1.16, 2.1 and 2.8.
 
-- [ ] **2.14 · Critical · Authenticate protection evidence.**
+- [x] **2.14 · Critical · Authenticate protection evidence.**
   Specify and test separate successor codecs and signing domains for
   enrollment, session start and stop, assignments, challenges, responses,
   coverage proofs, finalized outcomes, interval summaries and credits.
@@ -945,27 +962,29 @@ phase gate. Each unresolved contradiction below blocks that gate.
   authenticated pause decisions, package manifests, handovers and
   recovery records. Depends on 1.18, 1.21 and 2.1–2.13.
 
-  *Implemented and verified. Closure waits for 1.21.* The
-  [specification](spec/protection-evidence.md) fixes prefix `0x5001` for
-  the 1.18 profile and `0x5002` for the 1.21 candidate, 18 record kinds,
+  *Completed.* The [specification](spec/protection-evidence.md) fixes
+  prefix `0x5001` for the 1.18 profile and `0x5002` for the profile
+  frozen by [1.21](spec/hybrid-archival.md), 18 record kinds,
   a `PROT/SIGN/` domain per signing role and typed leaves for system
   records, whose signing names are reserved. Records bind chain, genesis,
   rule hash, anchor, need, program, public inputs, beneficiary, key,
   session, cycle and slot. Versioned inputs cover replay ranges,
   aggregation, encodings, fragment recovery and sampling. Profile 2 binds
   round, original trigger, verifier dependencies, fallback and the
-  reserved checker. The [test-only gate](../src/protection/ProtectionEvidenceGate.cpp)
+  reserved checker, and accumulates pause approvals in batches of at most
+  128 until the decision's effective height. The [test-only gate](../src/protection/ProtectionEvidenceGate.cpp)
   checks authentication, windows, uniqueness and consistency before any
   accounting. It has no payment path and settlement throws.
 
-  [1,146 decisions and 186 codec cases](spec/protection-evidence-vectors.md)
+  [1,156 decisions and 190 codec cases](spec/protection-evidence-vectors.md)
   are stated by hand. The [independent checker](../scripts/verify_protection_evidence_vectors.py)
   and the [C++ tests](../tests/protection/ProtectionEvidenceVectorTests.cpp)
   reproduce every decision and transcript. A [probe](../fuzz/ProtectionProbe.cpp)
-  agrees with the checker on 2,816 mutated inputs. Cases include a wrong
+  agrees with the checker on 2,820 mutated inputs. Cases include a wrong
   task with the matching output digest, stale and forked anchors, replays,
   duplicate work across workers and task types, the CPU hour from 1.18,
-  redistribution, pause quorum, rounds and protocol packages.
+  redistribution, pause batches at exactly two thirds, rounds and
+  protocol packages.
   [Restart tests](../tests/protection/ProtectionEvidencePersistenceTests.cpp)
   resume every scenario from durable snapshots, interrupt each atomic
   write and reject damaged, foreign and reordered snapshots. The
@@ -977,8 +996,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
   seconds identically on the unchanged parent revision. Hosted CI has not
   run this change.
 
-  Profile 2 encodes ADR 0023 as proposed. A change from the 1.21 review
-  takes a new profile number. Real service proofs, persistence of
+  Any later change to profile 2 takes a new profile number. Real service
+  proofs, persistence of
   committed state, transport and settlement remain in 6.4, 3.21, 5.11
   and 6.11. Keep payments disabled.
 

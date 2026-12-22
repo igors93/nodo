@@ -7,9 +7,10 @@ and [ADR 0019](adr-0019-protection-work.md). A conforming reference must
 produce the specified decisions from the same finalized facts. Values
 below are fixed for this revision. They confer no live payment authority.
 
-[ADR 0023](adr-0023-hybrid-archival.md) specifies a further profile
-for review in 1.21. Apply its round, archival and pause rules only
-under an explicit successor version. The original 1.18 cases use a
+[ADR 0023](adr-0023-hybrid-archival.md) specifies a further profile,
+frozen for Phase 1 by the 1.21 [qualification profile](hybrid-archival.md).
+Apply its round, archival and pause rules only under an explicit
+successor version. The original 1.18 cases use a
 single round, no pause and no fallback. Preserve their original bytes.
 
 [Fixed-function V1](adr-0011-fixed-function-v1.md) retains every type,

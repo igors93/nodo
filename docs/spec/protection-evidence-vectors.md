@@ -2,7 +2,7 @@
 
 Use the [codec and admission rules](protection-evidence.md). The
 [vector file](protection-evidence-vectors.json) holds synthetic records,
-public inputs and eight scenarios with 1,146 admission decisions stated
+public inputs and nine scenarios with 1,156 admission decisions stated
 by hand. Three implementations must agree on every byte and decision:
 
 - The [writer](../../scripts/generate_protection_evidence_vectors.py)
@@ -27,7 +27,7 @@ python -B scripts/verify_protection_evidence_vectors.py --probe build/cmake/nodo
 With `--probe` the checker also sends every published record and public
 input, with 64 deterministic mutations of each record and 16 of each input,
 to the [C++ probe](../../fuzz/ProtectionProbe.cpp). Both decoders must
-return the same decoding and signature result for all 2,816 cases.
+return the same decoding and signature result for all 2,820 cases.
 
 The keys, chains and payloads are public test material. They grant no
 authority on any network. No vector authorizes a payment.
@@ -36,11 +36,11 @@ authority on any network. No vector authorizes a payment.
 
 | Group | Count | Content |
 | --- | ---: | --- |
-| `codec` | 186 | 31 valid records, one for each profile and kind, with their IDs, then 155 refusals: truncation and a trailing byte for each valid record, wrong prefixes, unknown kinds, kinds outside profile 1, caps, identifiers, optional flags, intrinsic need, input, disposition, credit, recovery and package rules |
+| `codec` | 190 | 31 valid records, one for each profile and kind, with their IDs, then 159 refusals: truncation and a trailing byte for each valid record, wrong prefixes, unknown kinds, kinds outside profile 1, caps, identifiers, optional flags, intrinsic need, input, disposition, credit, pause batch, recovery and package rules |
 | `inputs` | 38 | Six valid public inputs and 32 refusals covering ranges, aggregation gaps, overlaps, order, repeated work IDs, discontinuous roots, encodings, padding, fragment indices, sampling and custody pieces |
 | `selection` | 5 | Positions derived from a seed for populations from 1 to 4,000,000,000 |
 | `budgets` | 8 | Slot ceilings at year starts, ends and the year 11 rate |
-| `scenarios` | 8 | Context, ordered steps with inclusion heights and expected decisions, and the final transcript |
+| `scenarios` | 9 | Context, ordered steps with inclusion heights and expected decisions, and the final transcript |
 
 Each scenario context names the chain, genesis hash, genesis time,
 rules with their profile, activation height and service policies, and
@@ -60,11 +60,12 @@ must match after the last step.
 | `capacity` | 195 | 190 | Sixteen admission records per height, 64 waiting requests, eight new sessions per height, 24 disputes per height and four per assignment |
 | `slot-evidence` | 110 | 55 | Opening, seal, delivery, coverage, dispute and closure windows with their equality cases, forked openings, bindings of slot, session, cycle and key, a wrong task whose output digest matches, self-checks and sibling devices, conflicts, derived SAMPLE and CUSTODY selections, every disposition, attempts, lanes, per-worker limits, cancellation and a stop |
 | `profiles` | 42 | 29 | Profile 2 activating at height 400, a profile 1 job completing afterwards, a pinned slot keeping its rule, cross-profile evidence, renewals under the new rule, three REPAIR attempts, an open round, the review cooldown, a skipped round and a consumed need |
-| `pause` | 51 | 34 | Pause quorum, operator diversity, signatures, parent, sequence, verifier registration and the per-height limit. A primary path paused with and without a pinned fallback, SUSPENDED and accepted outcomes, a closed result standing, an EXECUTION job refused for a transition already consumed by AUDIT and a profile 2 summary, credit and stop |
+| `pause` | 55 | 37 | Approval batches accumulating to a quorum, one operator staying pending, counted validators, competing decisions, signatures, parent, sequence, window, verifier registration and the per-height limit. A primary path paused with and without a pinned fallback, SUSPENDED and accepted outcomes, a closed result standing, an EXECUTION job refused for a transition already consumed by AUDIT and a profile 2 summary, credit and stop |
+| `pause-threshold` | 6 | 3 | Exactly two thirds staying pending, a lapsed decision freeing its binding and a later approval in two batches |
 | `archive` | 28 | 9 | Manifests with dependencies, binding events and their order, recovery challenges and duplicates, package recovery, handover bindings, a failed or later recovery and a stale holder |
 
-Codes per scenario step: 972 ACCEPTED, 32 INCONSISTENT, 29
-BINDING_MISMATCH, 18 STALE, 16 CONFLICT, 11 OUTSIDE_WINDOW, 11
+Codes per scenario step: 978 ACCEPTED, 30 INCONSISTENT, 29
+BINDING_MISMATCH, 20 STALE, 19 CONFLICT, 12 OUTSIDE_WINDOW, 11
 UNKNOWN_REFERENCE, 10 DUPLICATE, 10 PREMATURE, 9 LIMIT, 6 BAD_SIGNATURE,
 4 CONSUMED, 4 INACTIVE, 4 MALFORMED, 3 PAUSED, 2 REPLAYED, 2
 WRONG_NETWORK, 2 WRONG_PROFILE and 1 UNKNOWN_RULES.

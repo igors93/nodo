@@ -9,11 +9,13 @@ separate issuance, voting weight or power to authorize deletion.
 This decision extends [ADR 0014](adr-0014-bounded-storage-and-proof-of-archival.md),
 [ADR 0018](adr-0018-cooperative-protection.md) and
 [ADR 0019](adr-0019-protection-work.md). It specifies successor behavior
-to qualify under [roadmap 1.21](../roadmap.md). No custody contract,
+qualified for Phase 1 by [roadmap 1.21](../roadmap.md), which freezes
+the [qualification profile](hybrid-archival.md) and its
+[worked cases](hybrid-archival-vectors.md). No custody contract,
 payment, service pause or new wire type is active on the development
 network or V1. Profile 2 of the [evidence codecs](protection-evidence.md)
 encodes rounds, pinned verifiers, pauses, packages, handovers and
-recovery records for review under 1.21. In validator key specifications, PoP still means **proof
+recovery records under those limits. In validator key specifications, PoP still means **proof
 of possession**.
 
 ## Two ways to preserve history
@@ -193,13 +195,18 @@ successor rule that must be reviewed and activated in advance.
   An ordinary QC alone, an operator toggle, a report or a single key
   cannot authorize a pause. Verify this action without invoking the
   suspected service. Reserve bounded capacity for it before activation.
-  Admit at most one such action per height. Include the registry,
+  Approvals arrive in [batches of at most 128](hybrid-archival.md#pause-decisions)
+  between the parent and the effective height, so a supermajority of
+  9,619 members never needs one oversized record. Admit at most one
+  pause record per height. Include the registry,
   approvals, affected jobs and required replacements in the worst-case
   [capacity review](cooperative-protection.md#settlement-and-resource-bounds).
   Never displace the reserved user transfer or outstanding settlement.
-- A decision finalized at height `h` takes effect at the start of `h+1`,
-  before any new deadline processing or admission there. Decisions
-  already finalized through `h` stand. Disable the affected verifier
+- A decision approved by a batch finalized at height `h` takes effect at
+  the start of its signed effective height, which is at least `h+1`,
+  before any new deadline processing or admission there. A decision not
+  approved by then lapses. Decisions already finalized before the
+  effective height stand. Disable the affected verifier
   and only those other predicates that require it and lack a safe
   independent path. Persist the scope and reason. Reject stale,
   duplicate or expanded authorizations. No authority to move money,
@@ -260,6 +267,6 @@ operators and recovery material.
 | A late answer to the first round arrives after the next starts. | It cannot satisfy a new challenge. A verified independent restoration can close the deficit without crediting that late answer. |
 | A helper completes a slice with a verified repair and leaves after 59 minutes of the hour. | Restoration stands and consumes the need. Apply the original forfeiture rule. Never commission that repair again to replace the lost reward. |
 | The checker cannot retrieve a staged repair and the destination signs a receipt. | The destination cannot substitute for the checker. No credit or new replica follows. Preserve the deficit. |
-| An unproven report arrives, or exactly two thirds sign a pause. | Neither changes service state. A valid supermajority decision finalized at height 900 first applies at 901. |
+| An unproven report arrives, or exactly two thirds sign a pause. | Neither changes service state. A supermajority decision approved at height 900 with effective height 901 first applies at 901. |
 | The new height crosses a dispute deadline for a still-provisional proof without a qualified fallback. | The effective pause applies first. Retain the evidence, grant zero provisional weight and resolve any genuine gap. A different proof closed by 900 keeps its prior result. |
 | An archive host disappears and three caches remain. | No permanent replica follows from cache count. Retain remaining originals, recover independently, and keep pruning blocked. |

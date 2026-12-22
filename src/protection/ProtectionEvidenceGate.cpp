@@ -157,6 +157,13 @@ struct SummaryState {
   std::optional<SummaryEntry> final;
 };
 
+struct PauseDecision {
+  std::pair<std::uint8_t, Bytes> binding;
+  std::uint64_t effective = 0;
+  std::set<Bytes32> counted;
+  bool approved = false;
+};
+
 struct RecoveryState {
   std::uint8_t klass = 0;
   Bytes32 object;
@@ -201,6 +208,7 @@ struct ProtectionEvidenceGate::State {
   std::map<std::uint64_t, SummaryState> summaries;
   std::set<Bytes32> creditIds;
   std::map<std::pair<std::uint8_t, Bytes>, std::uint64_t> pauses;
+  std::map<Bytes32, PauseDecision> decisions;
   std::uint64_t registry = 0;
   std::set<Bytes32> packages;
   std::set<std::tuple<std::uint8_t, Bytes32, Bytes32>> bindings;
@@ -1133,25 +1141,52 @@ struct ProtectionEvidenceGate::State {
                                              validators.at(a.validator)->key, a.signature);
                       }),
          Decision::BAD_SIGNATURE);
-    const auto parent = h == 0 ? std::nullopt : header(h - 1);
-    deny(!parent || r.parentHeight != h - 1 || r.parentId != parent->id, Decision::STALE);
-    const Bytes verifier = bindingBytes(r.verifier);
-    deny(pauses.count({r.service, verifier}) != 0, Decision::STALE);
+    const std::pair<std::uint8_t, Bytes> binding{r.service, bindingBytes(r.verifier)};
+    const Bytes32 decisionId = crypto::taggedHash("PROT/PAUSE-DECISION", preimage);
+    const auto existing = decisions.find(decisionId);
+    const PauseDecision *decision = existing == decisions.end() ? nullptr : &existing->second;
+    const auto parent = r.parentHeight < h ? header(r.parentHeight) : std::nullopt;
+    deny(!parent || parent->id != r.parentId, Decision::STALE);
+    deny(pauses.count(binding) != 0 || (decision != nullptr && decision->approved),
+         Decision::STALE);
+    deny(r.registrySequence <= registry, Decision::STALE);
+    deny(h >= r.effectiveHeight, Decision::OUTSIDE_WINDOW);
+    deny(decision != nullptr &&
+             std::any_of(r.approvals.begin(), r.approvals.end(),
+                         [&](const Approval &a) { return decision->counted.count(a.validator) != 0; }),
+         Decision::CONFLICT);
+    deny(decision == nullptr &&
+             std::any_of(decisions.begin(), decisions.end(),
+                         [&](const auto &entry) {
+                           return entry.second.binding == binding && !entry.second.approved &&
+                                  h < entry.second.effective;
+                         }),
+         Decision::CONFLICT);
     deny(over("pause", 1, h), Decision::LIMIT);
-    deny(r.registrySequence != registry + 1, Decision::INCONSISTENT);
+    deny(r.registrySequence > registry + 1, Decision::INCONSISTENT);
+    PauseDecision &state = decisions[decisionId];
+    if (decision == nullptr) {
+      state.binding = binding;
+      state.effective = r.effectiveHeight;
+    }
+    for (const Approval &a : r.approvals) {
+      state.counted.insert(a.validator);
+    }
     U128 total = 0;
     U128 approved = 0;
     std::set<Bytes32> operators;
     for (const auto &validator : context.validators) {
       total += validator.weight;
     }
-    for (const Approval &a : r.approvals) {
-      approved += validators.at(a.validator)->weight;
-      operators.insert(validators.at(a.validator)->operatorId);
+    for (const Bytes32 &id : state.counted) {
+      approved += validators.at(id)->weight;
+      operators.insert(validators.at(id)->operatorId);
     }
-    deny(approved * 3 <= total * 2 || operators.size() < 2, Decision::INCONSISTENT);
-    pauses[{r.service, verifier}] = r.effectiveHeight;
-    registry = r.registrySequence;
+    if (approved * 3 > total * 2 && operators.size() >= 2) {
+      state.approved = true;
+      pauses[binding] = r.effectiveHeight;
+      registry = r.registrySequence;
+    }
   }
 
   void package(const Decoded &d) {

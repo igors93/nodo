@@ -1,0 +1,221 @@
+{
+  "rounds": [
+    {"name":"expired-without-attempt", "trigger":40, "reservations":[], "dispositions":[], "expected":[161,161,281]},
+    {"name":"third-reservation-closes", "trigger":40, "reservations":[45,49,53], "dispositions":[48,52,70], "expected":[53,70,190]},
+    {"name":"early-failure-keeps-window", "trigger":40, "reservations":[42], "dispositions":[45], "expected":[161,161,281]},
+    {"name":"last-proof-after-window", "trigger":40, "reservations":[100,140,159], "dispositions":[103,143,163], "expected":[159,163,283]},
+    {"name":"open-last-attempt", "trigger":40, "reservations":[158], "dispositions":[null], "expected":"PENDING"},
+    {"name":"missed-discovery", "trigger":500, "reservations":[], "dispositions":[], "capacity_miss":true, "expected":[621,621,741]},
+    {"name":"single-late-attempt", "trigger":0, "reservations":[119], "dispositions":[123], "expected":[121,123,243]},
+    {"name":"two-failures-then-expiry", "trigger":1000, "reservations":[1010,1050], "dispositions":[1013,1053], "expected":[1121,1121,1241]}
+  ],
+  "reviews": [
+    {"name":"exact-review-slot", "review":281, "fact":281, "admission":281, "expected":[282,401]},
+    {"name":"adr-example", "review":281, "fact":281, "admission":282, "expected":[283,402]},
+    {"name":"one-slot-early", "review":281, "fact":281, "admission":280, "expected":null},
+    {"name":"assessment-before-review", "review":190, "fact":189, "admission":200, "expected":null},
+    {"name":"admission-before-fact", "review":190, "fact":250, "admission":249, "expected":null},
+    {"name":"admission-at-fact", "review":190, "fact":250, "admission":250, "expected":[251,370]},
+    {"name":"after-time-jump", "review":281, "fact":281, "admission":900, "expected":[901,1020]}
+  ],
+  "repeated": [
+    {"name":"three-rounds",
+     "rounds":[{"trigger":40, "reservations":[45,49,53], "dispositions":[48,52,70]},
+               {"admission":200, "reservations":[205,210,214], "dispositions":[208,213,230]},
+               {"admission":350, "reservations":[], "dispositions":[]}],
+     "expected":{"reviews":[190,350,591], "attempts":6}},
+    {"name":"second-round-too-early",
+     "rounds":[{"trigger":40, "reservations":[45,49,53], "dispositions":[48,52,70]},
+               {"admission":189, "reservations":[], "dispositions":[]}],
+     "expected":null}
+  ],
+  "after_failure": [
+    {"service":"REPAIR", "expected":"REVIEW"},
+    {"service":"EXECUTION", "expected":"REVIEW"},
+    {"service":"CUSTODY", "expected":"NEXT_GENERATION"},
+    {"service":"AUDIT", "expected":"NEXT_GENERATION"},
+    {"service":"SAMPLE", "expected":"GAP"}
+  ],
+  "races": [
+    {"name":"restoration-first-at-height", "events":[[900,3,"restore"],[900,7,"accept"]], "expected":["restore",false]},
+    {"name":"delivery-first-at-height", "events":[[900,2,"accept"],[900,5,"restore"]], "expected":["accept",true]},
+    {"name":"delivery-at-earlier-height", "events":[[899,9,"accept"],[900,0,"restore"]], "expected":["accept",true]},
+    {"name":"restoration-at-earlier-height", "events":[[901,0,"accept"],[900,9,"restore"]], "expected":["restore",false]},
+    {"name":"restoration-without-delivery", "events":[[190,0,"restore"]], "expected":["restore",false]},
+    {"name":"late-answer-after-restoration", "events":[[300,0,"restore"],[310,1,"late"]], "expected":["restore",false]}
+  ],
+  "needs": [
+    {"name":"other-worker", "first":{"class":"repair","object":"x","position":2,"index":800,"worker":"a"}, "second":{"class":"repair","object":"x","position":2,"index":800,"worker":"b"}, "expected":true},
+    {"name":"other-version", "first":{"class":"repair","object":"x","position":2,"index":800,"version":1}, "second":{"class":"repair","object":"x","position":2,"index":800,"version":2}, "expected":true},
+    {"name":"other-destination", "first":{"class":"repair","object":"x","position":2,"index":800,"destination":"d1"}, "second":{"class":"repair","object":"x","position":2,"index":800,"destination":"d2"}, "expected":true},
+    {"name":"key-rotation-after-exhaustion", "first":{"class":"repair","object":"x","position":2,"index":800,"key":"k1"}, "second":{"class":"repair","object":"x","position":2,"index":800,"key":"k2"}, "expected":true},
+    {"name":"audit-then-execution", "first":{"class":"transition","height":480,"generation":0,"service":"AUDIT"}, "second":{"class":"transition","height":480,"generation":0,"service":"EXECUTION"}, "expected":true},
+    {"name":"later-audit-generation", "first":{"class":"transition","height":480,"generation":0}, "second":{"class":"transition","height":480,"generation":1}, "expected":false},
+    {"name":"new-deficit", "first":{"class":"repair","object":"x","position":2,"index":800}, "second":{"class":"repair","object":"x","position":2,"index":820}, "expected":false},
+    {"name":"other-position", "first":{"class":"repair","object":"x","position":2,"index":800}, "second":{"class":"repair","object":"x","position":3,"index":800}, "expected":false}
+  ],
+  "forfeiture": [
+    {"name":"repair-in-qualified-hour", "result":"ACCEPTED", "hour":true, "expected":[true,20,false]},
+    {"name":"repair-then-59-minutes", "result":"ACCEPTED", "hour":false, "expected":[true,0,false]},
+    {"name":"refuted-repair", "result":"REFUTED", "hour":true, "expected":[false,0,true]},
+    {"name":"missing-check", "result":"NO_CHECK", "hour":false, "expected":[false,0,true]}
+  ],
+  "units": [
+    {"name":"helper-repair", "items":["repair","upload","fragment","ack"], "expected":20},
+    {"name":"repair-and-separate-audit", "items":["repair","audit"], "expected":25},
+    {"name":"embedded-replay", "items":["repair","embedded_replay"], "expected":20},
+    {"name":"checker-and-destination", "items":["check","destination_receipt","countersignature"], "expected":0},
+    {"name":"cache-only", "items":["cache_hit","relay","cache_hit"], "expected":0},
+    {"name":"custody-generation", "items":["custody"], "expected":10}
+  ],
+  "independence": [
+    {"name":"unrelated", "worker":"op-w", "destination":"op-d", "provider":"op-p", "checker":"op-c", "groups":{}, "expected":true},
+    {"name":"checker-is-worker", "worker":"op-w", "destination":"op-d", "provider":"op-p", "checker":"op-w", "groups":{}, "expected":false},
+    {"name":"checker-is-destination", "worker":"op-w", "destination":"op-d", "provider":"op-p", "checker":"op-d", "groups":{}, "expected":false},
+    {"name":"checker-is-provider", "worker":"op-w", "destination":"op-d", "provider":"op-p", "checker":"op-p", "groups":{}, "expected":false},
+    {"name":"checker-related-to-worker", "worker":"op-w", "destination":"op-d", "provider":"op-p", "checker":"op-c", "groups":{"op-w":"g1","op-c":"g1"}, "expected":false},
+    {"name":"checker-related-to-destination", "worker":"op-w", "destination":"op-d", "provider":"op-p", "checker":"op-c", "groups":{"op-d":"g2","op-c":"g2"}, "expected":false},
+    {"name":"unrelated-groups", "worker":"op-w", "destination":"op-d", "provider":"op-p", "checker":"op-c", "groups":{"op-w":"g1","op-c":"g2"}, "expected":true}
+  ],
+  "checks": [
+    {"name":"confirmed", "results":[1], "receipt":false, "expected":["ACCEPTED",1,false]},
+    {"name":"no-response", "results":[], "receipt":false, "expected":["NO_CHECK",1,true]},
+    {"name":"unverifiable", "results":[2], "receipt":false, "expected":["NO_CHECK",1,true]},
+    {"name":"destination-receipt-only", "results":[], "receipt":true, "expected":["NO_CHECK",1,true]}
+  ],
+  "latency": [
+    {"name":"five-due", "per_slot":12, "entries":[["a",0,0],["b",0,0],["c",0,0],["d",0,0],["e",0,0]], "expected":{"a":0,"b":1,"c":2,"d":3,"e":4}},
+    {"name":"one-blocked", "per_slot":12, "entries":[["a",0,0],["b",0,1],["c",0,0]], "expected":{"a":0,"b":12,"c":2}},
+    {"name":"requeue-ties-by-key", "per_slot":12, "entries":[["b",0,1],["a",1,0]], "expected":{"a":12,"b":13}},
+    {"name":"earlier-due-first", "per_slot":12, "entries":[["z",0,0],["a",1,0]], "expected":{"z":0,"a":12}},
+    {"name":"blocked-twice", "per_slot":2, "entries":[["a",0,2],["b",0,0]], "expected":{"a":4,"b":1}}
+  ],
+  "bounds": {"due":1000, "last_height":999, "obligations":1000000, "storage":128000000,
+             "checker_bytes_per_slot":67108864, "pause_record_max":13110,
+             "approvals_needed":6413, "batches_needed":51, "collection_heights":127,
+             "body":936482, "receipts":1030098, "units":11538750},
+  "validators": {
+    "base":[["v0",40,"op-a"],["v1",27,"op-a"],["v2",20,"op-b"],["v3",13,"op-c"]],
+    "equal":[["x0",33,"op-a"],["x1",33,"op-b"],["x2",33,"op-c"]]
+  },
+  "pauses": [
+    {"name":"single-batch", "set":"base", "registry":0,
+     "batches":[[50,"A","X",49,51,1,["v0","v2","v3"]]],
+     "expected":{"codes":["ACCEPTED"], "decisions":{"A":["EFFECTIVE",50,51]}}},
+    {"name":"exact-two-thirds", "set":"equal", "registry":0,
+     "batches":[[10,"A","X",9,20,1,["x0","x1"]],[11,"A","X",9,20,1,["x2"]]],
+     "expected":{"codes":["ACCEPTED","ACCEPTED"], "decisions":{"A":["EFFECTIVE",11,20]}}},
+    {"name":"exact-two-thirds-lapses", "set":"equal", "registry":0,
+     "batches":[[10,"A","X",9,12,1,["x0","x1"]],[12,"A","X",9,12,1,["x2"]]],
+     "expected":{"codes":["ACCEPTED","OUTSIDE_WINDOW"], "decisions":{"A":["LAPSED",null,12]}}},
+    {"name":"one-operator", "set":"base", "registry":0,
+     "batches":[[50,"A","X",49,52,1,["v0","v1"]],[52,"A","X",49,52,1,["v2"]]],
+     "expected":{"codes":["ACCEPTED","OUTSIDE_WINDOW"], "decisions":{"A":["LAPSED",null,52]}}},
+    {"name":"accumulated", "set":"base", "registry":0,
+     "batches":[[50,"A","X",49,60,1,["v1","v3"]],[51,"A","X",49,60,1,["v2"]],[52,"A","X",49,60,1,["v0"]]],
+     "expected":{"codes":["ACCEPTED","ACCEPTED","ACCEPTED"], "decisions":{"A":["EFFECTIVE",52,60]}}},
+    {"name":"counted-validator", "set":"base", "registry":0,
+     "batches":[[50,"A","X",49,55,1,["v0"]],[51,"A","X",49,55,1,["v0","v2"]],[52,"A","X",49,55,1,["v2","v3"]]],
+     "expected":{"codes":["ACCEPTED","CONFLICT","ACCEPTED"], "decisions":{"A":["EFFECTIVE",52,55]}}},
+    {"name":"one-per-height", "set":"base", "registry":0,
+     "batches":[[50,"A","X",49,55,1,["v0"]],[50,"A","X",49,55,1,["v2"]]],
+     "expected":{"codes":["ACCEPTED","LIMIT"], "decisions":{"A":["PENDING",null,55]}}},
+    {"name":"registry-sequence", "set":"base", "registry":1,
+     "batches":[[50,"A1","X",49,55,1,["v0"]],[51,"A3","X",49,55,3,["v0"]],[52,"A2","X",49,55,2,["v0","v2","v3"]]],
+     "expected":{"codes":["STALE","INCONSISTENT","ACCEPTED"], "decisions":{"A2":["EFFECTIVE",52,55]}}},
+    {"name":"after-approval", "set":"base", "registry":0,
+     "batches":[[50,"A","X",49,55,1,["v0","v2","v3"]],[51,"A","X",49,55,1,["v1"]]],
+     "expected":{"codes":["ACCEPTED","STALE"], "decisions":{"A":["EFFECTIVE",50,55]}}},
+    {"name":"competing-decisions", "set":"base", "registry":0,
+     "batches":[[50,"A","X",49,60,1,["v1"]],[51,"B","X",50,60,1,["v0"]],[52,"C","Y",51,60,1,["v1"]],[53,"A","X",49,60,1,["v0","v2"]],[54,"C","Y",51,60,1,["v0","v2"]]],
+     "expected":{"codes":["ACCEPTED","CONFLICT","ACCEPTED","ACCEPTED","STALE"], "decisions":{"A":["EFFECTIVE",53,60],"C":["PENDING",null,60]}}},
+    {"name":"already-paused", "set":"base", "registry":0,
+     "batches":[[50,"A","X",49,51,1,["v0","v2","v3"]],[52,"D","X",51,60,2,["v0","v2","v3"]]],
+     "expected":{"codes":["ACCEPTED","STALE"], "decisions":{"A":["EFFECTIVE",50,51]}}},
+    {"name":"window-and-batch-limits", "set":"base", "registry":0,
+     "batches":[[50,"A","X",49,178,1,["v0"]],[50,"B","X",49,50,1,["v0"]],[50,"C","X",49,51,1,[]],[50,"E","X",49,177,1,["v0"]]],
+     "expected":{"codes":["MALFORMED","MALFORMED","MALFORMED","ACCEPTED"], "decisions":{"E":["PENDING",null,177]}}},
+    {"name":"unknown-validator", "set":"base", "registry":0,
+     "batches":[[50,"A","X",49,51,1,["v0","v9"]]],
+     "expected":{"codes":["UNKNOWN_REFERENCE"], "decisions":{}}},
+    {"name":"before-parent", "set":"base", "registry":0,
+     "batches":[[49,"A","X",49,55,1,["v0"]]],
+     "expected":{"codes":["STALE"], "decisions":{}}}
+  ],
+  "stages": [
+    {"stage":"waiting", "fallback":true, "expected":"NO_ADMISSION"},
+    {"stage":"reserved", "fallback":false, "expected":"REPLACE_OR_SHORTFALL"},
+    {"stage":"provisional", "fallback":true, "expected":"FALLBACK"},
+    {"stage":"provisional", "fallback":false, "expected":"SUSPENDED"},
+    {"stage":"disputed", "fallback":true, "expected":"FALLBACK"},
+    {"stage":"disputed", "fallback":false, "expected":"SUSPENDED"},
+    {"stage":"closed", "fallback":false, "expected":"STANDS"},
+    {"stage":"credit", "fallback":false, "expected":"SETTLE_ONCE"},
+    {"stage":"custody", "fallback":false, "expected":"CONTINUE"}
+  ],
+  "jumps": [
+    {"name":"jump-across-cutoff-without-fallback", "closed_before":false, "fallback":false, "fallback_confirmed":false, "expected":"SUSPENDED"},
+    {"name":"jump-across-cutoff-with-confirmation", "closed_before":false, "fallback":true, "fallback_confirmed":true, "expected":"ACCEPTED"},
+    {"name":"jump-across-cutoff-without-confirmation", "closed_before":false, "fallback":true, "fallback_confirmed":false, "expected":"NO_CHECK"},
+    {"name":"closed-before-effect", "closed_before":true, "fallback":false, "fallback_confirmed":false, "expected":"STANDS"}
+  ],
+  "resumption": [
+    {"name":"no-automatic-restart", "activation":null, "reserved":5000, "expected":"SUSPENDED"},
+    {"name":"reserved-before-upgrade", "activation":5000, "reserved":4999, "expected":"SUSPENDED"},
+    {"name":"reserved-at-upgrade", "activation":5000, "reserved":5000, "expected":"REPLACEMENT"}
+  ],
+  "inventories": [
+    {"name":"complete", "migration":false, "canceled":false, "kinds":["RULES","VERIFIER","REPRODUCTION","VECTORS"], "expected":true},
+    {"name":"missing-vectors", "migration":false, "canceled":false, "kinds":["RULES","VERIFIER","REPRODUCTION"], "expected":false},
+    {"name":"migration-missing", "migration":true, "canceled":false, "kinds":["RULES","VERIFIER","REPRODUCTION","VECTORS"], "expected":false},
+    {"name":"migration-present", "migration":true, "canceled":false, "kinds":["RULES","VERIFIER","REPRODUCTION","VECTORS","MIGRATION"], "expected":true},
+    {"name":"canceled-version-retained", "migration":false, "canceled":true, "kinds":["RULES","VERIFIER","REPRODUCTION","VECTORS"], "expected":true},
+    {"name":"canceled-version-dropped", "migration":false, "canceled":true, "kinds":[], "expected":false}
+  ],
+  "dependencies": [
+    {"name":"closed", "packages":{"rules":["lib"],"lib":["toolchain"],"toolchain":[]}, "roots":["rules"], "expected":true},
+    {"name":"missing-direct", "packages":{"rules":["lib"]}, "roots":["rules"], "expected":false},
+    {"name":"missing-transitive", "packages":{"rules":["lib"],"lib":["toolchain"]}, "roots":["rules"], "expected":false},
+    {"name":"shared-dependency", "packages":{"v1":["lib"],"v2":["lib"],"lib":[]}, "roots":["v1","v2"], "expected":true}
+  ],
+  "windows": [
+    {"start":1000, "slot":1000, "expected":0},
+    {"start":1000, "slot":130599, "expected":0},
+    {"start":1000, "slot":130600, "expected":1},
+    {"start":1000, "slot":260200, "expected":2},
+    {"start":1000, "slot":999, "expected":null}
+  ],
+  "positions": [
+    {"name":"three-independent", "target":2, "copies":[["op-a","g1",true,"online"],["op-b","g2",true,"online"],["op-c","g3",true,"online"]], "expected":[3,true]},
+    {"name":"target-five", "target":5, "copies":[["op-a","g1",true,"online"],["op-b","g2",true,"online"],["op-c","g3",true,"online"],["op-d","g4",true,"online"]], "expected":[4,false]},
+    {"name":"same-operator-twice", "target":3, "copies":[["op-a","g1",true,"online"],["op-a","g1",true,"online"],["op-b","g2",true,"online"],["op-c","g3",true,"online"]], "expected":[3,true]},
+    {"name":"related-operators", "target":3, "copies":[["op-a","g1",true,"online"],["op-b","g1",true,"online"],["op-c","g3",true,"online"]], "expected":[2,false]},
+    {"name":"offline-and-partial", "target":3, "copies":[["op-a","g1",true,"online"],["op-b","g2",true,"online"],["op-c","g3",true,"offline"],["op-d","g4",false,"online"]], "expected":[2,false]},
+    {"name":"missed-retrieval", "target":3, "copies":[["op-a","g1",true,"online"],["op-b","g2",true,"online"],["op-c","g3",true,"missed"]], "expected":[2,false]}
+  ],
+  "drills": [
+    {"name":"complete-genesis", "boundary":"genesis", "checks":{"manifest":true,"rule_hash":true,"builds":2,"vectors":true,"boundary_replay":true,"range_replay":true,"from_height_zero":true}, "expected":true},
+    {"name":"one-build", "boundary":"genesis", "checks":{"manifest":true,"rule_hash":true,"builds":1,"vectors":true,"boundary_replay":true,"range_replay":true,"from_height_zero":true}, "expected":false},
+    {"name":"suffix-only", "boundary":"genesis", "checks":{"manifest":true,"rule_hash":true,"builds":2,"vectors":true,"boundary_replay":true,"range_replay":true,"from_height_zero":false}, "expected":false},
+    {"name":"upgrade-boundary", "boundary":"upgrade", "checks":{"manifest":true,"rule_hash":true,"builds":2,"vectors":true,"boundary_replay":true,"range_replay":true,"old_parent_qc":true,"migration_once":true}, "expected":true},
+    {"name":"upgrade-without-migration-check", "boundary":"upgrade", "checks":{"manifest":true,"rule_hash":true,"builds":2,"vectors":true,"boundary_replay":true,"range_replay":true,"old_parent_qc":true,"migration_once":false}, "expected":false},
+    {"name":"canceled-upgrade", "boundary":"canceled", "checks":{"manifest":true,"rule_hash":true,"builds":2,"vectors":true,"boundary_replay":true,"range_replay":true,"old_rules_continue":true}, "expected":true},
+    {"name":"failed-vector", "boundary":"canceled", "checks":{"manifest":true,"rule_hash":true,"builds":2,"vectors":false,"boundary_replay":true,"range_replay":true,"old_rules_continue":true}, "expected":false}
+  ],
+  "cancellations": [
+    {"activation":2592, "finalized":2590, "expected":true},
+    {"activation":2592, "finalized":2591, "expected":false},
+    {"activation":2592, "finalized":2000, "expected":true}
+  ],
+  "activation": [
+    {"name":"funding-equals-cost", "measured":true, "positions":3, "target":3, "costs":[100,100,100,100], "funding":[100,100,100,100], "paid":0, "expected":true},
+    {"name":"front-loaded-funding", "measured":true, "positions":3, "target":2, "costs":[100,100,100,100], "funding":[400,0,0,0], "paid":0, "expected":true},
+    {"name":"back-loaded-funding", "measured":true, "positions":3, "target":2, "costs":[100,100,100,100], "funding":[0,0,400,400], "paid":0, "expected":false},
+    {"name":"one-unit-short", "measured":true, "positions":3, "target":3, "costs":[100,100,100,100], "funding":[100,100,100,99], "paid":0, "expected":false},
+    {"name":"paid-hours-ignored", "measured":true, "positions":3, "target":3, "costs":[100,100,100,100], "funding":[50,50,50,50], "paid":100000, "expected":false},
+    {"name":"no-measurement", "measured":false, "positions":3, "target":3, "costs":[0,0,0,0], "funding":[100,100,100,100], "paid":0, "expected":false},
+    {"name":"two-positions", "measured":true, "positions":2, "target":2, "costs":[100,100,100,100], "funding":[100,100,100,100], "paid":0, "expected":false},
+    {"name":"below-target", "measured":true, "positions":4, "target":5, "costs":[100,100,100,100], "funding":[100,100,100,100], "paid":0, "expected":false},
+    {"name":"zero-cost", "measured":true, "positions":3, "target":3, "costs":[0,0,0,0], "funding":[0,0,0,0], "paid":0, "expected":true}
+  ]
+}

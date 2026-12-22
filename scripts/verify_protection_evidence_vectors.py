@@ -23,7 +23,7 @@ U32, U64 = 2 ** 32 - 1, 2 ** 64 - 1
 NAMES = ["", "ENROLLMENT", "SESSION-REQUEST", "SESSION-START", "SESSION-STOP", "ASSIGNMENT",
          "CHALLENGE", "SEAL", "DELIVERY", "COVERAGE", "DISPUTE", "OUTCOME", "SUMMARY", "CREDIT",
          "PAUSE", "PACKAGE", "BINDING", "HANDOVER", "RECOVERY"]
-CAP = [0, 512, 512, 512, 512, 16384, 512, 512, 32768, 512, 1024, 512, 512, 256, 1048576,
+CAP = [0, 512, 512, 512, 512, 16384, 512, 512, 32768, 512, 1024, 512, 512, 256, 16384,
        1048576, 512, 1024, 512]
 CODES = ["ACCEPTED", "DUPLICATE", "MALFORMED", "WRONG_NETWORK", "UNKNOWN_RULES", "WRONG_PROFILE",
          "INACTIVE", "UNKNOWN_REFERENCE", "BINDING_MISMATCH", "STALE", "OUTSIDE_WINDOW",
@@ -474,7 +474,7 @@ def decode_record(data):
         r.registry, r.effective = c.u64(), c.u64()
         r.preimage = data[:c.at]
         count = c.count(4)
-        check(2 <= count <= 9619, "approvals")
+        check(1 <= count <= 128, "approvals")
         r.approvals = []
         for _ in range(count):
             item = Cursor(c.nested())
@@ -482,7 +482,8 @@ def decode_record(data):
             item.end()
         check(all(a[0] < b[0] for a, b in zip(r.approvals, r.approvals[1:])), "approval order")
         check(1 <= r.service <= 5 and 1 <= r.reason <= 5 and r.registry >= 1, "pause")
-        check(r.parent_height <= U64 - 2 and r.effective == r.parent_height + 2, "effective")
+        check(r.parent_height < r.effective and 2 <= r.effective - r.parent_height <= 128,
+              "pause window")
     elif kind == 15:
         check(c.u16() == 1, "format")
         r.package_kind, r.total, r.chunks, r.chunk_root = c.u8(), c.u64(), c.u32(), c.hash()
@@ -666,7 +667,7 @@ class Gate:
         self.challenges, self.seals, self.deliveries = {}, {}, {}
         self.coverage, self.disputes, self.outcomes = {}, {}, {}
         self.summaries, self.credit_ids = {}, set()
-        self.pauses, self.registry = {}, 0
+        self.pauses, self.registry, self.decisions = {}, 0, {}
         self.packages, self.bindings, self.events = set(), set(), {}
         self.recoveries, self.recovery_keys, self.holders = {}, {}, {}
         self.counter_height, self.counters = None, {}
@@ -1182,16 +1183,29 @@ class Gate:
         deny(any(v not in cx.validators for v, _ in r.approvals), "UNKNOWN_REFERENCE")
         deny(not all(signed("PROT/SIGN/PAUSE", r.preimage, cx.validators[v].key, s)
                      for v, s in r.approvals), "BAD_SIGNATURE")
-        deny(r.parent_height != h - 1 or r.parent_id != cx.block(h - 1), "STALE")
-        deny((r.service, r.verifier) in self.pauses, "STALE")
+        binding = (r.service, r.verifier)
+        decision = self.decisions.get(digest("PROT/PAUSE-DECISION", r.preimage))
+        approvers = {v for v, _ in r.approvals}
+        deny(r.parent_height >= h or r.parent_id != cx.block(r.parent_height), "STALE")
+        deny(binding in self.pauses or (decision is not None and decision.approved), "STALE")
+        deny(r.registry <= self.registry, "STALE")
+        deny(h >= r.effective, "OUTSIDE_WINDOW")
+        deny(decision is not None and bool(approvers & decision.counted), "CONFLICT")
+        deny(decision is None and any(d.binding == binding and not d.approved and h < d.effective
+                                      for d in self.decisions.values()), "CONFLICT")
         deny(self.over("pause", 1, h), "LIMIT")
-        deny(r.registry != self.registry + 1, "INCONSISTENT")
+        deny(r.registry > self.registry + 1, "INCONSISTENT")
+        if decision is None:
+            decision = self.decisions[digest("PROT/PAUSE-DECISION", r.preimage)] = Obj(
+                binding=binding, effective=r.effective, counted=set(), approved=False)
+        decision.counted |= approvers
         total = sum(v.weight for v in cx.validators.values())
-        approved = sum(cx.validators[v].weight for v, _ in r.approvals)
-        operators = {cx.validators[v].operator for v, _ in r.approvals}
-        deny(approved * 3 <= total * 2 or len(operators) < 2, "INCONSISTENT")
-        self.pauses[(r.service, r.verifier)] = r.effective
-        self.registry = r.registry
+        approved = sum(cx.validators[v].weight for v in decision.counted)
+        operators = {cx.validators[v].operator for v in decision.counted}
+        if approved * 3 > total * 2 and len(operators) >= 2:
+            decision.approved = True
+            self.pauses[binding] = r.effective
+            self.registry = r.registry
 
     def kind_15(self, r, rule, h, t):
         deny(any(d not in self.packages for d in r.dependencies), "UNKNOWN_REFERENCE")

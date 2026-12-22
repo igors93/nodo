@@ -4,6 +4,20 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Hybrid archival qualification (roadmap 1.21)
+
+- Froze the [hybrid archival profile](docs/spec/hybrid-archival.md): rounds
+  and reviews of persistent needs, helper units, checker independence,
+  review latency, storage and checker bounds, an added capacity reservation,
+  package inventories, recovery windows, offline drills and an activation
+  test requiring continuity funding without counting paid hours.
+- Pause approvals now arrive in batches of at most 128 per height within
+  127 heights, so a supermajority of 9,619 members never needs one
+  oversized record.
+- Published [132 worked cases](docs/spec/hybrid-archival-vectors.md) with an
+  independent standard-library checker in CI. The 1.18 vectors and V1 are
+  unchanged.
+
 ### Protection evidence (roadmap 2.14)
 
 - Added versioned binary codecs for the isolated successor's protection
@@ -17,12 +31,15 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 - Added a test-only admission gate that authenticates, binds, times and
   deduplicates evidence before any accounting. It persists a checksummed
   journal snapshot and computes no payment. Settlement stays disabled.
-- Published [1,146 admission decisions and 186 codec cases](docs/spec/protection-evidence-vectors.md)
+- Published [1,156 admission decisions and 190 codec cases](docs/spec/protection-evidence-vectors.md)
   checked by an independent standard-library implementation, the C++ gate
   and a differential decoder probe. Added the `protection_evidence` fuzz
   target and restart, interrupted-write and snapshot rejection tests.
 - V1, the development runtime, their codecs and signing registries are
   unchanged and reject the new prefixes and domains.
+- Profile 2 adopts the 1.21 limits: a pause record carries 1–128
+  approvals for a decision whose effective height lies 2–128 heights
+  after its parent, and approvals accumulate until it is approved or lapses.
 
 ## v0.2.0 — 2026-12-19
 

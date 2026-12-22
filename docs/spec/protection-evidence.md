@@ -5,9 +5,9 @@ checks for [cooperative protection](cooperative-protection.md) evidence
 on the isolated successor. It applies the [1.18 rules](cooperative-protection.md),
 the [service catalogue](protection-services.md), [ADR 0018](adr-0018-cooperative-protection.md)
 and [ADR 0019](adr-0019-protection-work.md). Profile 2 encodes the
-[ADR 0023](adr-0023-hybrid-archival.md) records proposed for review
-under 1.21. Its bytes are frozen for that review. A change requested by
-1.21 receives a new profile number and never alters profile 1 or 2 bytes.
+[ADR 0023](adr-0023-hybrid-archival.md) records under the limits frozen
+by the 1.21 [qualification profile](hybrid-archival.md). Any later change
+receives a new profile number and never alters profile 1 or 2 bytes.
 
 Nothing here activates work, payment, custody or pruning. A valid credit
 record is evidence of an entitlement under a pinned policy. No profile,
@@ -29,7 +29,7 @@ A top-level record is `4e4f444f || u16(profile) || u16(kind) || fields`.
 | Profile | Value | Rules |
 | --- | --- | --- |
 | 1 | `0x5001` | 1.18 profile. Round zero, no pause, no verifier fallback. Kinds 1–13. |
-| 2 | `0x5002` | 1.21 candidate under ADR 0023. Rounds, pinned verifier and checker, optional fallback. Kinds 1–18. |
+| 2 | `0x5002` | ADR 0023 under the [1.21 profile](hybrid-archival.md). Rounds, pinned verifier and checker, optional fallback, pause batches. Kinds 1–18. |
 
 The V1 prefix uses version 1 and the development runtime version 0. A
 decoder for one profile rejects every other version, every kind outside
@@ -88,7 +88,7 @@ the records root defined [below](#record-commitments).
 | 11 | `OUTCOME` | 512 | System |
 | 12 | `SUMMARY` | 512 | System |
 | 13 | `CREDIT` | 256 | System |
-| 14 | `PAUSE` | 1048576 | Each approving validator `PROT/SIGN/PAUSE` (profile 2) |
+| 14 | `PAUSE` | 16384 | Each approving validator `PROT/SIGN/PAUSE` (profile 2) |
 | 15 | `PACKAGE` | 1048576 | None, content addressed (profile 2) |
 | 16 | `BINDING` | 512 | System (profile 2) |
 | 17 | `HANDOVER` | 1024 | Outgoing custodian `PROT/SIGN/HANDOVER/FROM`, then destination `PROT/SIGN/HANDOVER/TO` (profile 2) |
@@ -97,7 +97,8 @@ the records root defined [below](#record-commitments).
 The caps include the prefix and match the [joint capacity check](cooperative-protection.md#joint-capacity-check):
 512 bytes per enrollment, renewal, stop and seal, 32 KiB per delivery,
 1 KiB per dispute and 256 bytes per credit. Assignments and summaries
-share the 16 KiB scheduling allowance.
+share the 16 KiB scheduling allowance. A pause batch uses the separate
+16 KiB [1.21 reservation](hybrid-archival.md#capacity-storage-and-overhead).
 
 The beneficiary ID is the native account `H("ACCOUNT", beneficiary_key)`,
 so a first settled credit could create the funded account. A session ID
@@ -126,7 +127,7 @@ recent finalized block of this chain.
 | OUTCOME | `assignment_id:hash, slot:u64, disposition:u8, cause:u8, weight:u32, refutation:optional<hash>` | See [dispositions](#dispositions) |
 | SUMMARY | `slot:u64, budget:u64, target:u64, accepted_weight:u64, released:u64, qualified_weight:optional<u64>, outcome_root:hash` | `target >= 1`, `released = floor(budget * min(W, target) / target)`, present `S <= W` |
 | CREDIT | `slot:u64, beneficiary_id:hash, session_id:hash, cycle:u64, phase:u8, readiness_height:u64, base:u64, extra:u64` | Phase 1 BASE has `base > 0, extra = 0`. Phase 2 SUPPLEMENT has `base = 0, extra > 0`. Phase 3 COMBINED has a positive checked sum |
-| PAUSE | `service:u8, verifier:binding, evidence_commitment:hash, reason:u8, parent_height:u64, parent_id:hash, registry_sequence:u64, effective_height:u64, approvals:list<approval>` | Service 1–5, reason 1–5, `effective_height = parent_height + 2`, 2–9619 approvals strictly ascending by validator ID. `approval = validator_id:hash, signature:sig` |
+| PAUSE | `service:u8, verifier:binding, evidence_commitment:hash, reason:u8, parent_height:u64, parent_id:hash, registry_sequence:u64, effective_height:u64, approvals:list<approval>` | Service 1–5, reason 1–5, `2 <= effective_height - parent_height <= 128`, 1–128 approvals strictly ascending by validator ID. `approval = validator_id:hash, signature:sig` |
 | PACKAGE | `format:u16, package_kind:u8, total_bytes:u64, chunk_count:u32, chunk_root:hash, files:list<file>, dependencies:list<hash>` | See [protocol packages](#protocol-packages) |
 | BINDING | `protocol_version:u16, event:u8, event_height:u64, event_id:hash, package_id:hash, decision_evidence:hash` | Event 1 GENESIS (height 0), 2 APPROVAL, 3 ACTIVATION or 4 CANCELLATION. `protocol_version >= 1` |
 | HANDOVER | `anchor, object_class:u8, object_id:hash, position:u32, from_operator:hash, from_key:key, to_operator:hash, to_key:key, to_bond:hash, recovery_id:hash, from_signature:sig, to_signature:sig` | Class 1 SEGMENT, 2 CHECKPOINT or 3 PACKAGE. Distinct operators and keys |
@@ -286,7 +287,7 @@ Apply these steps in order and report the first failure.
 A participant anchor is valid only for a finalized header of this chain
 below `h` with the same ID and a time of at least `t - 600`. Otherwise
 the record is `STALE`. Per height accept at most 16 enrollments, requests
-and stops together, 8 new sessions, 24 disputes and one pause. Retain at
+and stops together, 8 new sessions, 24 disputes and one pause batch. Retain at
 most 64 waiting requests and one per beneficiary. Eight lanes already
 bound seals to 8 and deliveries to 16 per height, because a seal window
 spans one slot and a delivery window two. The settlement queue of 6.11
@@ -340,16 +341,23 @@ These rules apply to profile 2 only.
   disposition. The new trigger is at least the close slot plus 120,
   reproducing the [ADR 0023 examples](adr-0023-hybrid-archival.md#decision-examples-for-qualification).
   The need key and its consumption marker never change.
-- **Pause.** The parent is the header at `h-1`, the effective height is
-  `h+1` and the registry sequence is the next one. `UNKNOWN_REFERENCE`
-  for a verifier not registered for an enabled service or an unknown
-  validator, `BAD_SIGNATURE` for any approval, `STALE` for another parent
-  or an existing pause, `LIMIT` for a second pause at one height and
-  `INCONSISTENT` for another sequence, approved weight times three not
-  above twice the total or fewer than two operators. From the effective
-  height a new assignment or confirmation through that binding is
-  `PAUSED`, a provisional job without a usable confirmation closes
-  SUSPENDED and a result closed earlier stands.
+- **Pause.** A record is one batch of approvals for the decision named
+  by `H("PROT/PAUSE-DECISION", preimage)`. `UNKNOWN_REFERENCE` for a
+  verifier not registered for an enabled service or an unknown validator.
+  `BAD_SIGNATURE` for any approval. `STALE` unless the parent is a
+  finalized header below `h`, for a binding already paused, an approved
+  decision or a registry sequence not above the current one.
+  `OUTSIDE_WINDOW` at or after the effective height. `CONFLICT` for a
+  validator already counted or a second undecided decision for the
+  binding. `LIMIT` for a second accepted batch at one height.
+  `INCONSISTENT` for a sequence above the current one plus one. The
+  decision is approved when its counted weight times three exceeds twice
+  the total and at least two operators approved. Approval advances the
+  registry sequence and the pause takes effect at the signed effective
+  height. An unapproved decision lapses there. From the effective height
+  a new assignment or confirmation through that binding is `PAUSED`, a
+  provisional job without a usable confirmation closes SUSPENDED and a
+  result closed earlier stands.
 - **Packages.** `UNKNOWN_REFERENCE` for a dependency that is not a
   recorded manifest. A binding names a recorded manifest
   (`UNKNOWN_REFERENCE`), each event, ID and package triple once

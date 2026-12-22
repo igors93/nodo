@@ -81,6 +81,8 @@ Start here if you are new to the project:
 - [Privacy by default and public verification](spec/adr-0022-privacy.md)
 - [Hybrid archival, unresolved work and selective suspension](spec/adr-0023-hybrid-archival.md)
 - [Preserving historical rules and verifiers for offline replay](spec/protocol-archive.md)
+- [Hybrid archival qualification profile](spec/hybrid-archival.md)
+- [Hybrid archival worked cases and independent checks](spec/hybrid-archival-vectors.md)
 - [Native checkout, order matching and refunds](spec/everyday-payments.md)
 - [Payment privacy, service access and recovery](spec/payment-privacy.md)
 - [Payment decisions and worked cases](spec/payment-decisions.md)

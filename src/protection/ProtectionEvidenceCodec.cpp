@@ -16,7 +16,7 @@ using U128 = unsigned __int128;
 
 constexpr std::array<std::size_t, 19> kCaps = {
     0, 512, 512, 512, 512, 16384, 512, 512, 32768, 512, 1024, 512, 512, 256,
-    1048576, 1048576, 512, 1024, 512};
+    16384, 1048576, 512, 1024, 512};
 constexpr std::array<std::string_view, 19> kNames = {
     "",          "ENROLLMENT", "SESSION-REQUEST", "SESSION-START", "SESSION-STOP",
     "ASSIGNMENT", "CHALLENGE",  "SEAL",            "DELIVERY",      "COVERAGE",
@@ -507,7 +507,7 @@ template <typename IO> void schema(IO &io, Pause &r, int) {
   io.u64(r.registrySequence);
   io.u64(r.effectiveHeight);
   io.mark();
-  list(io, r.approvals, 4, 9619, [](IO &outer, Approval &approval) {
+  list(io, r.approvals, 4, 128, [](IO &outer, Approval &approval) {
     outer.nested([&](auto &inner) {
       inner.hash(approval.validator);
       inner.sig(approval.signature);
@@ -823,7 +823,7 @@ struct Validator {
   }
   void operator()(const Pause &r) const {
     validate(r.verifier);
-    require(r.approvals.size() >= 2 && r.approvals.size() <= 9619, "approvals");
+    require(!r.approvals.empty() && r.approvals.size() <= 128, "approvals");
     for (std::size_t index = 0; index < r.approvals.size(); ++index) {
       require(!r.approvals[index].validator.isZero(), "zero hash");
       if (index > 0) {
@@ -834,9 +834,10 @@ struct Validator {
     require(r.service >= 1 && r.service <= 5 && r.reason >= 1 && r.reason <= 5 &&
                 r.registrySequence >= 1,
             "pause");
-    require(r.parentHeight <= std::numeric_limits<std::uint64_t>::max() - 2 &&
-                r.effectiveHeight == r.parentHeight + 2,
-            "effective height");
+    require(r.parentHeight < r.effectiveHeight &&
+                r.effectiveHeight - r.parentHeight >= 2 &&
+                r.effectiveHeight - r.parentHeight <= 128,
+            "pause window");
   }
   void operator()(const Package &r) const {
     require(r.format == 1, "format");
