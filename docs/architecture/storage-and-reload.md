@@ -171,7 +171,7 @@ the active store follow that selection.
 | `indices.clean` in the active store | Local metadata for reopening dense, synchronized indices. A missing or stale marker triggers a full index scan. |
 | `history.write.lock` | A persistent file used for an exclusive OS lock during initialization, recovery, replay or publication. The OS releases ownership when the process exits. Leave the file in place. |
 | `migrations/` | Offline generation images, receipts, selected manifest and any pending migration journal. |
-| `finalization.commit.pending` | Checksummed V2 finalization journal. Keep this file for recovery. |
+| `finalization.commit.pending` | Checksummed V3 finalization journal. Keep this file for recovery. Existing V1 and V2 records have separate recovery paths. |
 | `G/runtime/fast_sync_snapshots/<height>.fastsnap`, `G/runtime/fast_sync_snapshots/latest` | Derived cache and latest-height pointer. Automatic publication occurs at validator epoch boundaries and uses the finalized block timestamp. |
 | `G/runtime/epoch_snapshot_manifest.nodo` | Written when the published tip includes an epoch snapshot digest. |
 | `G/runtime/epoch_monetary_report.nodo`, `G/runtime/epoch_treasury_report.nodo` | Monetary and treasury reports derived from finalized history after each publication. |
@@ -264,9 +264,12 @@ old ID for different bytes. If verified history or a fresh pin is missing,
 keep the old evidence and defer activation.
 
 [Interruption tests](../../tests/node/history/CheckpointInstallCrashTests.cpp)
-terminate the installer at eleven boundaries. They cover the checkpoint,
-snapshot, header, both successor files, synchronized store, both reports,
-report cursor and the two sides of manifest replacement. Each restart
+terminate the installer at fifteen boundaries. They cover generation
+directories, the checkpoint, snapshot, header, both successor files,
+the synchronized store, both reports, the report cursor and the two sides
+of manifest replacement. Three cases stop a second installer while it
+syncs the parent of a previously renamed proof, snapshot or header. The
+genesis manifest must remain selected through both failures. Each restart
 checks the complete selected generation, its accounting and the signing
 cursor. A fresh installation does not recover
 a validator's previous signing history. Preserve existing signing records
@@ -287,6 +290,13 @@ takes the same lock before opening the history tables.
 2. Durably publish the journal with both manifests, original append boundaries,
    index metadata, artifact hashes, and the prior runtime summary and consensus
    recovery record. The latter can contain signed votes or an outstanding intent.
+   Journal V3 also commits the exact bytes of the new summary and unsigned
+   round by digest. A restart with the target manifest checks both before
+   retiring the journal. A different round at the expected height fails
+   recovery. The digests apply only while this append is pending. Once
+   published, subsequent votes follow the ordinary durable signing path.
+   Earlier journals retain their original checks. This local format
+   version leaves the network protocol and historical signatures unchanged.
 3. Write the immutable artifacts, append the history tables and indices, and
    flush the inactive A/B state slot and the store. Replace the runtime summary
    and next-height consensus state. Replace the manifest **last**.
@@ -314,6 +324,10 @@ rebuilds each newly sealed segment from finalized blocks. A cold store,
 changed directory, interrupted extension or unavailable filesystem watch
 requires independent verification. Audits and standalone verification
 always reconstruct the commitments from the authenticated base.
+After snapshot retirement, independent replay also checks the retained
+certificate's round and signer bitmap against the epoch transcript.
+Different vote timestamps can preserve participation. Installing a base
+still requires its exact pinned proof.
 
 | Visible outcome | Recovery and signing |
 | --- | --- |
@@ -613,7 +627,9 @@ import processing. Embedded writers call `publishCommittedView()` while
 they hold the runtime writer mutex after a completed operation. The call
 returns false on rejection and leaves the last authenticated state available.
 When the writer halts, the operational status can report the halt while
-queries continue to identify the last safe tip.
+queries continue to identify the last safe tip. An alarm arriving after
+the halt remains visible. Reusing a view requires the same genesis and
+authenticated base, including its finality evidence.
 
 A new tip shares persistent maps, vectors, Merkle paths and disk history with
 the writer. The publisher primes the account cache before making the version
@@ -645,6 +661,14 @@ and next price from the finalized parent. It stages the new queue before
 publishing it. Stale nonces, underpriced offers and dependent nonce suffixes
 can be dropped during repricing. A cleanup failure leaves those files for
 a later retry. Invalid files can still fail reload. An absent mempool
-directory counts as empty. See
+directory counts as empty.
+
+Fee replacement checks the queue that would remain after admission.
+A later order may explicitly name a change lot derived from the old
+transaction ID. Reject a local replacement that would invalidate that
+spend. If a peer finalizes a different order at the same nonce, retain
+independent successors up to the first missing change input. Retire the
+dependent suffix from the highest nonce down before removing the competing
+order, so interrupted cleanup can derive the same missing inputs. See
 [Sync, pruning and snapshots](../development/sync-pruning-snapshots.md)
 for retention limits.

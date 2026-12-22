@@ -114,27 +114,44 @@ bool NodeRpcServer::publishCommittedView(bool refreshRetention) noexcept {
     if (!m_runtime.isRunning()) {
       // Uncertain publication halts signing. Only the operational status
       // can change until recovery authenticates a new runtime.
-      if (prior && prior->status != m_runtime.status()) {
+      if (!prior) return false;
+      // An I/O halt can precede the certified divergence report. Latch the
+      // alarm even when the public runtime status is already HALTED.
+      bool alarm = prior->certifiedBlockAlarm || m_runtime.certifiedBlockAlarm();
+      if (!alarm) {
+        if (m_dataDirectory) {
+          alarm = CertifiedBlockAlarm::pending(*m_dataDirectory);
+        } else if (const auto inferred = CertifiedBlockAlarm::directoryFor(m_runtime)) {
+          alarm = CertifiedBlockAlarm::pending(*inferred);
+        }
+      }
+      if (prior->status != m_runtime.status() || prior->certifiedBlockAlarm != alarm) {
         auto halted = std::make_shared<ReadView>(*prior);
         halted->status = m_runtime.status();
         // Pin only the safety signal. Alarm details may contain local paths
         // and are available through the offline CLI, never a public route.
-        halted->certifiedBlockAlarm = m_runtime.certifiedBlockAlarm() ||
-            (m_dataDirectory && CertifiedBlockAlarm::pending(*m_dataDirectory));
+        halted->certifiedBlockAlarm = alarm;
         m_published.store(std::move(halted), std::memory_order_release);
       }
       return false;
     }
     if (chain.empty() ||
         chain.tipHeight() != m_runtime.finalizationRegistry().highestFinalizedHeight() ||
-        chain.uncommittedBlockCount()) return false;
+        chain.uncommittedBlockCount() || !m_runtime.finalizationRegistry().matchesBase(chain))
+      return false;
+
+    // The same block ID can have different checkpoint evidence, including
+    // a different vote timestamp. Never reuse or extend a published view
+    // under a different pin, certificate or genesis.
+    if (prior && (!prior->finalized->finalizationRegistry().matchesBase(chain) ||
+                  prior->finalized->config().genesisConfig().deterministicId() !=
+                      m_runtime.config().genesisConfig().deterministicId()))
+      return false;
 
     auto next = std::make_shared<ReadView>();
     if (prior && prior->finalized->blockchain().tipHeight() == chain.tipHeight()) {
       const auto &old = prior->finalized->blockchain();
-      if (old.tipHash() != chain.tipHash() || old.baseHash() != chain.baseHash() ||
-          prior->finalized->config().genesisConfig().deterministicId() !=
-              m_runtime.config().genesisConfig().deterministicId()) return false;
+      if (old.tipHash() != chain.tipHash() || old.baseHash() != chain.baseHash()) return false;
       next->finalized = prior->finalized;
       next->stateRoot = prior->stateRoot;
       next->history = prior->history;

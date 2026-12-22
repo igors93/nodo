@@ -194,6 +194,15 @@ Only `blockBodySafeBelowHeight` expresses authorized removal and stays zero in V
 checkpoint requests can return a retry error while a journal is pending
 or a policy change awaits publication.
 
+`nodo_getArchiveStatus` and the archive section of `nodo_getStorageStatus`
+report `firstLocalIndex` and `inventoryReadable`. A node installed at an
+authenticated checkpoint can have a nonzero starting index and no local
+segments. Sealed counts include the historical prefix. Local counts and
+byte totals cover only the published suffix. Check `inventoryReadable`
+before interpreting a zero count. A gap in that suffix makes
+`nodo_getArchiveReplication` return an error. A readable inventory
+establishes neither independent replicas nor deletion authority.
+
 The archive status field `rewardShareBasisPoints` describes a development
 reference parameter. With `networkProofOfArchivalActive` false it grants
 no payout. [Cooperative protection](../spec/adr-0018-cooperative-protection.md)

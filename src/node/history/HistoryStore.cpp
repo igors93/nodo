@@ -3,6 +3,7 @@
 #include "storage/AtomicFile.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -24,10 +25,8 @@ std::string toText(const std::vector<unsigned char> &bytes) {
 // when the file does not exist.
 std::optional<std::vector<unsigned char>>
 readBoundedFile(const std::filesystem::path &path, std::uint64_t maxBytes) {
-  std::error_code ec;
-  const std::filesystem::file_status status =
-      std::filesystem::symlink_status(path, ec);
-  if (ec || status.type() == std::filesystem::file_type::not_found) {
+  const auto status = std::filesystem::symlink_status(path);
+  if (status.type() == std::filesystem::file_type::not_found) {
     return std::nullopt;
   }
   if (status.type() != std::filesystem::file_type::regular) {
@@ -45,17 +44,16 @@ readBoundedFile(const std::filesystem::path &path, std::uint64_t maxBytes) {
 std::vector<std::uint64_t> listNumbered(const std::filesystem::path &directory,
                                         const std::string &extension) {
   std::vector<std::uint64_t> numbers;
-  std::error_code ec;
-  if (!std::filesystem::is_directory(directory, ec)) {
-    return numbers;
-  }
+  const auto status = std::filesystem::symlink_status(directory);
+  if (status.type() == std::filesystem::file_type::not_found) return numbers;
+  if (!std::filesystem::is_directory(status))
+    throw std::runtime_error("Invalid history directory: " + directory.string());
   for (const auto &entry : std::filesystem::directory_iterator(directory)) {
-    if (!entry.is_regular_file() || entry.is_symlink()) {
-      continue;
-    }
     const auto number =
         HistoryStore::parseNumberedFileName(entry.path(), extension);
     if (number) {
+      if (!std::filesystem::is_regular_file(entry.symlink_status()))
+        throw std::runtime_error("Invalid history entry: " + entry.path().string());
       numbers.push_back(*number);
     }
   }
@@ -79,7 +77,8 @@ HistoryWriteResult writeOnce(const std::filesystem::path &path,
                           "a different object already exists at " +
                               path.filename().string());
     }
-    std::filesystem::create_directories(path.parent_path());
+    // AtomicFile also persists each new directory entry before publishing
+    // the file. Creating the entire subtree here would skip those barriers.
     storage::AtomicFile::writeTextFile(path, toText(bytes));
     return result(HistoryWriteStatus::WRITTEN);
   } catch (const std::exception &error) {
@@ -144,7 +143,6 @@ HistoryStore::saveCheckpoint(const FinalizedStateCheckpoint &checkpoint) const {
           m_directory.checkpointConflictsDirectoryPath() /
           (std::to_string(checkpoint.height()) + "-" +
            checkpoint.checkpointId().toHex() + ".checkpoint");
-      std::filesystem::create_directories(evidence.parent_path());
       const std::vector<unsigned char> encoded = checkpoint.encode();
       storage::AtomicFile::writeTextFile(evidence, toText(encoded));
       return result(HistoryWriteStatus::CONFLICT,
@@ -195,15 +193,16 @@ std::optional<FinalizedStateCheckpoint> HistoryStore::latestCheckpoint() const {
 
 std::size_t HistoryStore::conflictCount() const {
   std::size_t count = 0;
-  std::error_code ec;
   const auto directory = m_directory.checkpointConflictsDirectoryPath();
-  if (!std::filesystem::is_directory(directory, ec)) {
-    return 0;
-  }
+  const auto status = std::filesystem::symlink_status(directory);
+  if (status.type() == std::filesystem::file_type::not_found) return 0;
+  if (!std::filesystem::is_directory(status))
+    throw std::runtime_error("Invalid checkpoint conflict directory.");
   for (const auto &entry : std::filesystem::directory_iterator(directory)) {
-    if (entry.is_regular_file() && entry.path().extension() == ".checkpoint") {
-      ++count;
-    }
+    if (entry.path().extension() != ".checkpoint") continue;
+    if (!std::filesystem::is_regular_file(entry.symlink_status()))
+      throw std::runtime_error("Invalid checkpoint conflict record.");
+    ++count;
   }
   return count;
 }
@@ -284,6 +283,37 @@ std::uint64_t HistoryStore::contiguousSegmentCommitmentCount() const {
     ++count;
   }
   return count;
+}
+
+std::optional<LocalArchiveRange> HistoryStore::localArchive(
+    const NodeRuntimeManifest &manifest,
+    const std::function<void(const archive::ArchiveSegmentCommitment &)> &visit) const {
+  const auto params = config::HistoryParameters::forNetwork(manifest.networkName());
+  const auto base = manifest.checkpointHeight();
+  LocalArchiveRange range{params.sealedSegmentCount(base)};
+  const auto last = latestCheckpoint();
+  if (!last || last->height() <= base) return range;
+  const auto &fields = last->fields();
+  const auto end = params.sealedSegmentCount(last->height());
+  if (last->height() > manifest.latestBlockHeight() || !params.isCheckpointHeight(last->height()) ||
+      fields.chainId != manifest.chainId() || fields.genesisConfigId != manifest.genesisConfigId() ||
+      fields.historyParametersId != params.deterministicId() || fields.archiveSealedSegmentCount != end ||
+      (last->height() == manifest.latestBlockHeight() && fields.blockHash != manifest.latestBlockHash()))
+    return std::nullopt;
+  // New segment files precede checkpoint publication. Never expose a
+  // partial extension or assign local ordinals to a suffix.
+  for (auto index = range.firstIndex; index < end; ++index) {
+    const auto segment = loadSegmentCommitment(index);
+    if (!segment || segment->chainId() != manifest.chainId() ||
+        !segment->matchesParameters(params) ||
+        (index + 1 == end && segment->lastBlockHash() != fields.blockHash) ||
+        segment->totalBytes() > std::numeric_limits<std::uint64_t>::max() - range.bytes)
+      return std::nullopt;
+    ++range.count;
+    range.bytes += segment->totalBytes();
+    if (visit) visit(*segment);
+  }
+  return range;
 }
 
 std::optional<std::uint64_t>

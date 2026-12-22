@@ -163,6 +163,11 @@ struct ArchiveReplicationReport {
         const std::vector<ArchiveSlot> &slots,
         const ArchivalEpochSummary *summary);
 
+  // Diagnostic suffixes can begin after a checkpoint. These local files
+  // supply no evidence of replica assignments or external operators.
+  void appendUnmeasured(const config::HistoryParameters &parameters,
+                        const ArchiveSegmentCommitment &segment);
+
   std::vector<std::uint32_t> provenReplicasBySegment() const;
   std::string serializeJson() const;
 };

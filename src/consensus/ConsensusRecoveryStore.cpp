@@ -19,6 +19,7 @@ namespace {
 
 const std::string kRecoverySchemaId = "NODO_CONSENSUS_RECOVERY_STATE_V2";
 const std::string kIntentSchemaId = "NODO_CONSENSUS_VOTE_INTENT_V1";
+constexpr std::size_t kFileLimit = 1024 * 1024;
 
 bool parseUint64Strict(
     const std::string& value,
@@ -120,14 +121,16 @@ bool isPersistableRoundState(
            !state.proposerAddress().empty();
 }
 
-std::string serializeState(
+} // namespace
+
+std::string ConsensusRecoveryStore::encode(
     const ConsensusRoundState& state
 ) {
     if (!isPersistableRoundState(state)) {
         throw std::invalid_argument("Invalid consensus round state cannot be persisted.");
     }
 
-    return serialization::KeyValueFileCodec::serialize(
+    auto content = serialization::KeyValueFileCodec::serialize(
         kRecoverySchemaId,
         {
             {"height", std::to_string(state.height())},
@@ -144,7 +147,13 @@ std::string serializeState(
             {"persistedPrecommitHex", encodeOptionalVote(state.persistedPrecommit())}
         }
     );
+    if (content.size() > kFileLimit) {
+        throw std::length_error("Consensus round exceeds recovery file limit.");
+    }
+    return content;
 }
+
+namespace {
 
 std::optional<ConsensusRoundState> parseState(
     const std::string& content
@@ -221,7 +230,7 @@ std::optional<ConsensusRoundState> parseState(
             return std::nullopt;
         }
 
-        if (serializeState(state) != content) {
+        if (ConsensusRecoveryStore::encode(state) != content) {
             return std::nullopt;
         }
 
@@ -238,20 +247,9 @@ bool ConsensusRecoveryStore::save(
     const ConsensusRoundState& state
 ) {
     try {
-        const std::string content = serializeState(state);
-
-        const std::filesystem::path parent = path.parent_path();
-        if (!parent.empty()) {
-            std::error_code createError;
-            std::filesystem::create_directories(parent, createError);
-            if (createError) {
-                return false;
-            }
-        }
-
         // A failed durability barrier may leave the replacement visible.
         // Callers must stop signing until the record is reconciled.
-        storage::AtomicFile::writeTextFile(path, content);
+        storage::AtomicFile::writeTextFile(path, encode(state));
         return true;
     } catch (...) {
         return false;
@@ -267,13 +265,17 @@ std::string encodeReservation(const ConsensusRoundState& state,
     if (state.votedPrecommit() || intent.createdAt <= 0 || intent.digest.isZero()) {
         throw std::invalid_argument("Invalid consensus vote reservation.");
     }
-    const auto previous = serializeState(state);
-    return serialization::KeyValueFileCodec::serialize(
+    const auto previous = ConsensusRecoveryStore::encode(state);
+    auto content = serialization::KeyValueFileCodec::serialize(
         kIntentSchemaId,
         {{"roundState", crypto::hexEncode(
             reinterpret_cast<const unsigned char*>(previous.data()), previous.size())},
          {"digest", intent.digest.toHex()},
          {"createdAt", std::to_string(intent.createdAt)}});
+    if (content.size() > kFileLimit) {
+        throw std::length_error("Consensus vote intent exceeds recovery file limit.");
+    }
+    return content;
 }
 
 } // namespace
@@ -298,13 +300,13 @@ std::optional<ConsensusRoundState> ConsensusRecoveryStore::load(
     }
     std::error_code error;
     if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, error)) ||
-        error || std::filesystem::file_size(path, error) > 1024 * 1024 || error) {
+        error || std::filesystem::file_size(path, error) > kFileLimit || error) {
         return std::nullopt;
     }
 
     try {
         const auto bytes = storage::AtomicFile::readTextFile(path);
-        if (bytes.empty() || bytes.size() > 1024 * 1024) return std::nullopt;
+        if (bytes.empty() || bytes.size() > kFileLimit) return std::nullopt;
         if (!bytes.starts_with(kIntentSchemaId)) {
             return parseState(bytes);
         }

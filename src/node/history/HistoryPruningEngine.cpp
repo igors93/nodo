@@ -186,12 +186,10 @@ legacySnapshotHeights(const NodeDataDirectoryConfig &directory) {
     return heights;
   }
   for (const auto &entry : std::filesystem::directory_iterator(path)) {
-    if (!entry.is_regular_file() || entry.is_symlink()) {
-      continue;
-    }
     const auto height =
         HistoryStore::parseNumberedFileName(entry.path(), ".fastsnap");
     if (height) {
+      checkPath(entry.path(), false);
       heights.push_back(*height);
     }
   }
@@ -389,6 +387,8 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
   // grants permission by itself. Recompute the release set from the
   // complete inventory and the verified material still on disk.
   if (prepared) {
+    if (DeferredCheckpoints::pending(directory))
+      throw std::runtime_error("Cannot resume snapshot removal during checkpoint backfill.");
     for (const auto &target : prepared->targets) {
       if (const auto h = HistoryStore::parseNumberedFileName(target, ".snapshot"))
         inputs.checkpointSnapshotHeights.push_back(*h);
@@ -439,8 +439,9 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
       planned.targets.size() > kMaxJournalTargets)
     throw std::runtime_error("Unsupported pruning plan.");
   std::sort(planned.targets.begin(), planned.targets.end());
+  AuthenticatedReplayBase::Ptr installed;
   if (!planned.targets.empty() && inputs.installedCheckpointHeight)
-    AuthenticatedReplayBase::load(directory, genesisConfig, runtime.manifest());
+    installed = AuthenticatedReplayBase::load(directory, genesisConfig, runtime.manifest());
   if (!plan.checkpointSnapshotsToPrune.empty()) {
     if (!plan.baseCheckpointHeight)
       throw std::runtime_error("Snapshot pruning requires a confirmed checkpoint.");
@@ -469,9 +470,30 @@ PlannedRun planRun(const NodeDataDirectoryConfig &directory,
     const FastSyncSnapshotStore cache(directory.fastSyncSnapshotsDirectoryPath());
     const auto newest = cache.loadLatest();
     if (!newest || newest->blockHeight() != inputs.legacyFastSyncSnapshotHeights.back() ||
-        newest->blockHeight() > tip || newest->genesisConfigId() != genesisConfig.deterministicId() ||
+        newest->blockHeight() > tip || newest->blockHeight() < inputs.installedCheckpointHeight ||
+        newest->genesisConfigId() != genesisConfig.deterministicId() ||
+        newest->chainId() != network.chainId() || newest->networkName() != network.networkName() ||
         !newest->verifiesProtocolStateRoot(&genesisConfig))
       throw std::runtime_error("Refusing to remove snapshots without a valid fast-sync cache.");
+    // Internal consistency alone cannot tie the cache to this finalized
+    // history. At the installed height there is no local block body.
+    const auto height = newest->blockHeight();
+    const auto matches = [&](const auto &hash, const auto &root) {
+      return newest->blockHash() == hash && newest->stateRoot() == root;
+    };
+    if (height == tip) {
+      if (!matches(runtime.manifest().latestBlockHash(), runtime.manifest().latestStateRoot()))
+        throw std::runtime_error("Fast-sync cache differs from the finalized tip.");
+    } else if (installed && height == inputs.installedCheckpointHeight) {
+      const auto &fields = installed->checkpoint().fields();
+      if (!matches(fields.blockHash, fields.stateRoot))
+        throw std::runtime_error("Fast-sync cache differs from the installed checkpoint.");
+    } else {
+      const auto block = FinalizedBlockArtifactCodec::readBlockFile(
+          FinalizedBlockStore::blockFilePath(directory, height));
+      if (block.index() != height || !matches(block.hash(), block.stateRoot()))
+        throw std::runtime_error("Fast-sync cache differs from its finalized block.");
+    }
   }
 
   const auto previous = HistoryPruningEngine::loadManifest(directory);
@@ -806,7 +828,7 @@ HistoryPruningEngine::recover(const NodeDataDirectoryConfig &directory) {
   checkPruningPaths(directory);
   if (!fs::exists(directory.pruningJournalPath())) {
     clearPruningTemps(directory);
-    HistoryStore(directory).recoverSnapshotPages();
+    HistoryStore(directory).recoverSnapshotPages(false, true);
     return {};
   }
   const auto runtime = NodeDataDirectory::loadManifest(directory);
@@ -821,7 +843,10 @@ PruningRecoveryResult HistoryPruningEngine::recover(
     const NodeDataDirectoryConfig &directory, const config::GenesisConfig &genesisConfig) {
   const storage::HistoryWriteLock lock(directory.rootPath());
   requireSettledFinalization(directory);
-  return recoverUnderLock(directory, genesisConfig);
+  const auto result = recoverUnderLock(directory, genesisConfig);
+  if (result.status == PruningRecoveryStatus::NOTHING_TO_RECOVER)
+    HistoryStore(directory).recoverSnapshotPages(false, true);
+  return result;
 }
 
 PruningRecoveryResult HistoryPruningEngine::recoverUnderLock(
@@ -877,6 +902,10 @@ PruningRecoveryResult HistoryPruningEngine::recoverUnderLock(
   if (recomputed.targets != journal.targets || recomputed.manifest.toFileContents() != m.toFileContents())
     return quarantine(path, bytes, "release set disagrees with verified checkpoint policy");
 
+  // A previous writer may have stopped between publishing PREPARE and
+  // syncing its directory. A second crash must not lose the record of
+  // any removal we are about to repeat.
+  Atomic::syncParent(path);
   std::map<fs::path, std::set<std::string>> retired;
   for (const auto &target : journal.targets) {
     const auto removed = removeTarget(directory, target);

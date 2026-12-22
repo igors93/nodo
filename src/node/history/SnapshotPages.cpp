@@ -332,6 +332,10 @@ void sweep(const HistoryStore &store, bool afterRelease) {
     }
     if (existsAs(path, false)) Atomic::removeDurable(ioPath(path));
   }
+  // A retry can find the last page already unlinked, even if its writer
+  // stopped before syncing the directory. Close that gap before retiring
+  // the publication marker or allowing the pruning journal to commit.
+  Atomic::syncParent(pending);
   if (interrupted) {
     for (const auto &path : Atomic::listTemporaryWriteFiles(pages.parent_path())) {
       const auto name = path.filename().string();
@@ -348,14 +352,27 @@ std::filesystem::path HistoryStore::snapshotPagesDirectory() const {
   return m_directory.checkpointSnapshotsDirectoryPath() / "pages";
 }
 
-void HistoryStore::recoverSnapshotPages(bool afterRelease) const {
+void HistoryStore::recoverSnapshotPages(bool afterRelease, bool cleanMarkerTemps) const {
   const auto pages = snapshotPagesDirectory();
   if (!existsAs(m_directory.historyDirectoryPath(), true) ||
-      !existsAs(pages.parent_path(), true) || !existsAs(pages, true) ||
-      (!afterRelease && !existsAs(pages / "publishing", false))) return;
+      !existsAs(pages.parent_path(), true) || !existsAs(pages, true)) return;
+  if (!afterRelease && !cleanMarkerTemps && !existsAs(pages / "publishing", false)) return;
   // Bootstrap and backfill may publish outside the runtime's history lock.
   // Serialize their page transactions with any retention pass as well.
   const storage::HistoryWriteLock lock(pages);
+  if (cleanMarkerTemps && !afterRelease && !existsAs(pages / "publishing", false)) {
+    // A crash while writing or retiring the marker leaves no active
+    // transaction. Clean only that marker's private temporaries, without
+    // reading any snapshot manifests or interpreting unrelated filenames.
+    constexpr std::string_view marker = "publishing";
+    for (const auto &entry : fs::directory_iterator(pages)) {
+      const auto name = entry.path().filename().string();
+      if (name.starts_with(marker) && temporary(std::string_view(name).substr(marker.size())) &&
+          existsAs(entry.path(), false))
+        Atomic::removeDurable(ioPath(entry.path()));
+    }
+    return;
+  }
   sweep(*this, afterRelease);
 }
 

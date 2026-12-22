@@ -322,7 +322,13 @@ interval available only in the experiment exposes heights 1 through 8
 for verification. Two segments need three distinct operator IDs each.
 The test checks six signed answers against the committed segments and a
 post-checkpoint challenge. A missing or invalid answer, repeated operator,
-stale pin or pending recovery leaves the covered range empty.
+stale pin or pending recovery leaves the covered range empty. The reader
+checks the runtime and retention manifests, the pin and the retained
+snapshots again after collecting the answers. Even a completed policy
+change at the same height invalidates that measurement. Repeat the
+experiment on the new publication. A node with a partial history cannot
+infer missing activation hashes or earlier segment assignments from its
+checkpoint alone.
 
 The experiment has no writer or journal and cannot supply authorization
 to the live engine. Response heights and operator identities still lack
@@ -334,18 +340,23 @@ successful rehearsal nor `archive self-audit` enables body deletion.
 [HistoryPruningEngine](../../src/node/history/HistoryPruningEngine.cpp)
 and finalization share the history writer lock. A run durably records
 `history/pruning/journal.nodo` before removing eligible `.snapshot`
-or `.fastsnap` files. After durable removal of eligible snapshot names,
-it collects only pages unreferenced by every surviving manifest. An
-interruption repeats this check before committing the retention change.
+or `.fastsnap` files. Before releasing old caches it checks the surviving
+cache against the finalized tip, an installed checkpoint or the local
+block at that height. After durable removal of eligible snapshot names,
+it collects only pages unreferenced by every surviving manifest. Recovery
+repeats this check and syncs the page directory even when the last unlink
+already succeeded.
 It atomically publishes `history/pruning/manifest.nodo` and then retires
 the journal. Recovery rejects block and index paths.
 
 The [interruption test](../../tests/node/history/PruningTests.cpp) stops
 the process after publication of the journal and manifest, after each
-of two checkpoint and three cache file removals, and after journal
-removal. Windows also tests interruption between the retirement rename
-and deletion for all six files. All fourteen Windows cases must recover
-the same two surviving checkpoints, the latest cache and every local body.
+of two checkpoint and three cache file removals, after every released
+page and after journal removal. Windows also tests interruption between
+each retirement rename and deletion. A second interruption exercises
+recovery of the journal and page directory. Every case must recover the
+same two byte-identical snapshots, page set, latest cache and local bodies
+as an uninterrupted run.
 The [generation test](../../tests/node/history/AuthenticatedHeightTests.cpp)
 also checks that replaying the journal leaves a same-named inactive
 genesis cache untouched.
@@ -380,12 +391,18 @@ Only a published history policy can enable automatic snapshot pruning.
 ## Archive segments and Proof of Archival
 
 `nodo archive status` distinguishes sealed segments from stored commitments.
-`nodo archive segments` lists commitments. Both support `--json`.
+`nodo archive segments` lists local commitments by their original segment
+index. Both support `--json`. For example, a localnet installation at
+height 8 already commits two segments in its authenticated frontier.
+After extending to height 16 the locally published segments are 2 and 3.
+Missing data inside the local range makes the inventory unavailable.
 `nodo archive self-audit` checks a local segment against its commitment,
 constructs a challenge from a locally stored seed block and verifies the
 proof with a local test identity. It defaults to the latest committed
 segment or accepts `--segment INDEX`. A suitable challenge round and seed
-block must exist. Local success does not demonstrate independent replicas.
+block must exist. The test identity registers at the first block after
+the base. Its activation requires the actual block at the activation
+height. Local success does not demonstrate independent replicas.
 Neither the storage mode nor a self-audit starts a paid protection cycle.
 The development RPC reports `networkProofOfArchivalActive=false`.
 Its `rewardShareBasisPoints` field is a reference parameter and grants

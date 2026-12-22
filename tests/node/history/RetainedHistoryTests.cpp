@@ -257,6 +257,33 @@ void run() {
               !CheckpointService::auditRetained(dir, f.genesis).success,
           "audit accepted an invalid certificate on an otherwise valid pruned checkpoint");
   AtomicFile::writeTextFile(cpPath, cpBytes);
+
+  // The snapshot at 8 has been retired. Its replayed signer bitmap and
+  // round are still binding, even for a separately certified block.
+  const auto cp = history.loadCheckpoint(8).value();
+  const auto validators = f.load().runtime().validatorSetHistory().setAt(8);
+  const auto alternate = [&](std::uint64_t round) {
+    const crypto::Bls12381SignatureProvider provider;
+    const auto &fields = cp.fields();
+    const auto vote = crypto::Signer(f.validator, provider).signValidatorVote(
+        8, fields.blockHash, fields.previousBlockHash, round,
+        consensus::ValidatorVoteDecision::PRECOMMIT, fields.blockTimestamp + 7);
+    const auto qc = consensus::QuorumCertificateBuilder::buildFromVotes(
+        8, fields.blockHash, fields.previousBlockHash, round, {vote}, validators,
+        crypto::CryptoPolicy::developmentPolicy(), provider);
+    require(qc.certified(), qc.reason());
+    const FinalizedStateCheckpoint other(fields, qc.certificate());
+    require(other.checkpointId() == id && other.encode() != cp.encode() &&
+                AtomicFile::removeDurable(cpPath) && history.saveCheckpoint(other).stored(),
+            "cannot install alternate certificate with an unchanged checkpoint body");
+  };
+  alternate(cp.quorumCertificate().round());
+  require(CheckpointService::auditRetained(dir, f.genesis).success,
+          "audit rejected a different vote timestamp with identical participation");
+  alternate(cp.quorumCertificate().round() + 1);
+  require(!CheckpointService::auditRetained(dir, f.genesis).success,
+          "audit accepted a valid QC for a different round after snapshot retirement");
+  AtomicFile::writeTextFile(cpPath, cpBytes);
   require(CheckpointService::auditRetained(dir, f.genesis).success &&
               !fs::exists(history.snapshotPath(8)),
           "audit of the restored certificate changed the snapshot inventory");

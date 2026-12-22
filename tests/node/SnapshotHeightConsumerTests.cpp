@@ -233,6 +233,16 @@ void testConsumers() {
     require(!storedTime(&alternate.certificate()) &&
                 !registry.matchesBase(core::Blockchain::fromCheckpoint(other->header())),
             "A valid alternate QC must not silently replace the local finality proof");
+    {
+      std::mutex writer;
+      auto active = base->start(config);
+      NodeRpcServer rpc(active, writer, nullptr, 0);
+      std::lock_guard lock(writer);
+      require(rpc.publishCommittedView(), "RPC could not publish the authenticated parent");
+      active = other->start(config);
+      require(!rpc.publishCommittedView(false),
+              "RPC reused a checkpoint view after its exact certificate changed");
+    }
     const HistoryStore proof(NodeDataDirectoryConfig(
         target.directory().checkpointDirectoryPath(pin.checkpointId)));
     const auto path = proof.checkpointPath(kBase);

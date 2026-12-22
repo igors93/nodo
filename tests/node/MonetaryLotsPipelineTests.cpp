@@ -11,6 +11,7 @@
 #include "node/LocalArtifactImportService.hpp"
 #include "node/MonetaryLots.hpp"
 #include "node/PersistentBlockStateSync.hpp"
+#include "node/PersistentMempoolStore.hpp"
 #include "node/ProtocolDomainCodec.hpp"
 #include "node/RuntimeStateLoader.hpp"
 #include "node/TransactionAdmissionValidator.hpp"
@@ -19,6 +20,7 @@
 #include "node/history/HistoryStore.hpp"
 #include "p2p/LoopbackTransport.hpp"
 #include "serialization/CanonicalWriter.hpp"
+#include "storage/AtomicFile.hpp"
 #include "storage/PersistentChainStore.hpp"
 
 #include <algorithm>
@@ -65,12 +67,12 @@ NodeRuntime reload(const HistoryChainFixture &fixture, bool replay = false) {
   return loaded.runtime();
 }
 
-core::Transaction transfer(std::uint64_t nonce, std::vector<Hash256> ids) {
+core::Transaction transfer(std::uint64_t nonce, std::vector<Hash256> ids, Amount offer = fee) {
   // The recipient's first lot alone could pay the entire second debit.
   // A different owner must be the reason it cannot fund that transfer.
   const auto amount = nonce == 1 ? Amount{1'000'000} : Amount{500'000};
   core::Transaction tx(core::TransactionType::TRANSFER, sender.address(), recipient.address(),
-                       amount, fee, nonce, HistoryChainFixture::timestampFor(nonce) - 5,
+                       amount, offer, nonce, HistoryChainFixture::timestampFor(nonce) - 5,
                        std::move(ids));
   tx.withChainId(network.chainId());
   return sender.signTransaction(std::move(tx));
@@ -459,6 +461,67 @@ void checkCheckpoint(const RuntimeBlockPipelineResult &first, const std::string 
   verifyTip(reload(target, true), reload(source).monetaryLots().encode());
 }
 
+void checkReplacementPreservesNamedChange(const Hash256 &input, const Hash256 &change,
+                                          bool interruptCleanup) {
+  HistoryChainFixture fixture("lot-replacement");
+  auto runtime = reload(fixture);
+  const auto head = transfer(1, {input});
+  const auto dependent = transfer(2, {change});
+  const auto tail = transfer(3, {});
+  const auto replacement = transfer(1, {input}, fee + fee);
+  const auto accounts = runtime.cachedAccountStateAtTip(0);
+  const TransactionAdmissionContext context(accounts, runtime);
+  const auto store = [&](const core::Transaction &tx) {
+    return PersistentMempoolStore::persistTransaction(
+        fixture.directory(), tx, sender.keyPair().publicKey(), tx.timestamp() + 1, context);
+  };
+  require(admit(runtime, replacement).accepted(), "Replacement must be valid by itself");
+  for (const auto *tx : {&head, &dependent, &tail}) {
+    const auto saved = store(*tx);
+    require(saved.stored(), saved.reason());
+    const auto queued = runtime.mutableMempool().admitTransaction(*tx, policy, user, tx->timestamp() + 1);
+    require(queued.accepted(), queued.reason());
+  }
+  // Both orders fit the sender's balance. Only the original head produces
+  // the output named in nonce 2, even though its replacement pays more.
+  const auto before = runtime.mempool().serialize();
+  require(admit(runtime, replacement).status() == TransactionAdmissionStatus::DOMAIN_REJECTED &&
+              !store(replacement).success() && runtime.mempool().serialize() == before &&
+              !std::filesystem::exists(PersistentMempoolStore::transactionFilePath(
+                   fixture.directory(), replacement.id())),
+          "Replacement orphaned a pending explicit input");
+  const auto restarted = reload(fixture);
+  require(restarted.mempool().size() == 3 && restarted.mempool().contains(head.id()) &&
+              restarted.mempool().contains(dependent.id()) && restarted.mempool().contains(tail.id()),
+          "A rejected replacement changed the persisted queue");
+
+  // A peer is free to certify the alternative head. In this case the
+  // original change never exists and the dependent nonce must be freed.
+  auto remote = NodeRuntimeFactory::startFromGenesis(configForTest).runtime();
+  const auto other = produce(remote, replacement);
+  const auto dir = fixture.directory();
+  const auto onDisk = [&](const core::Transaction &tx) {
+    return std::filesystem::exists(PersistentMempoolStore::transactionFilePath(dir, tx.id()));
+  };
+  if (interruptCleanup) {
+    storage::AtomicFile::setFaultHookForTesting([](std::string_view step, const std::filesystem::path &path) {
+      if (step == "atomic.remove" && path.filename().string().starts_with("tx_"))
+        throw std::runtime_error("interrupted pending suffix cleanup");
+    });
+  }
+  const auto imported = RuntimeBlockPipeline::commitCertifiedBlock(
+      runtime, other.block(), other.certificate(), other.block().timestamp() + 1, &dir);
+  storage::AtomicFile::setFaultHookForTesting(nullptr);
+  require(imported.finalized() && imported.maintenancePending() == interruptCleanup, imported.reason());
+  require(runtime.mempool().empty() && !onDisk(tail) && onDisk(head) == interruptCleanup &&
+              onDisk(dependent) == interruptCleanup && runtime.isHalted() == interruptCleanup,
+          "Pending cleanup must retire the tail before the exact change dependency");
+  const auto recovered = reload(fixture);
+  require(recovered.blockchain().tipHash() == other.block().hash() && recovered.mempool().empty() &&
+              !onDisk(head) && !onDisk(dependent) && !onDisk(tail) && reload(fixture, true).mempool().empty(),
+          "A peer's confirmed alternative left an unspendable change dependency");
+}
+
 void testMonetaryLots() {
   const auto start = NodeRuntimeFactory::startFromGenesis(configForTest);
   require(start.started(), start.reason());
@@ -481,6 +544,8 @@ void testMonetaryLots() {
                   locked->lockedAmount() == genesis.initialSupply() - fee,
           "Finalized change, recipient, locked principal and fee failed to reconcile");
 
+  for (const bool interrupt : {false, true})
+    checkReplacementPreservesNamedChange(initial.front(), change.front(), interrupt);
   auto next = runtime;
   const auto second = produce(next, transfer(2, change));
   checkPreviewBase(runtime, second.block());

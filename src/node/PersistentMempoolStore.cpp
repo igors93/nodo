@@ -1,4 +1,5 @@
 #include "node/PersistentMempoolStore.hpp"
+#include "mempool/DisplacedNonces.hpp"
 #include "serialization/ObjectCodec.hpp"
 #include "node/TransactionAdmissionPolicy.hpp"
 #include "node/TransactionAdmissionValidator.hpp"
@@ -690,15 +691,35 @@ void PersistentMempoolStore::removeSpentNonces(
 ) {
     const auto directory = directoryConfig.mempoolDirectoryPath();
     if (spent.empty() || !std::filesystem::exists(directory)) return;
-    // A peer can finalize a different transaction for the same nonce.
-    // Keep later nonces and every unrelated sender, including during recovery.
+    // Finalized IDs have already been retired. Process only the affected
+    // queues, independent of the hash order of transaction filenames.
+    struct Pending {
+        std::uint64_t nonce;
+        crypto::Hash256 id;
+        std::vector<crypto::Hash256> inputs;
+    };
+    std::map<std::string, std::vector<Pending>> queues;
     for (const auto& path : canonicalMempoolFiles(directory)) {
         const auto tx = decodeTransactionFile(readTextFile(path));
-        const auto found = spent.find(tx.fromAddress());
-        if (found != spent.end() && tx.nonce() <= found->second &&
-            path == transactionFilePath(directoryConfig, tx.id())) {
-            storage::AtomicFile::removeDurable(path);
+        if (spent.contains(tx.fromAddress()) && path == transactionFilePath(directoryConfig, tx.id())) {
+            queues[tx.fromAddress()].push_back({tx.nonce(), tx.id(), tx.inputCoinLotIds()});
         }
+    }
+    for (auto& [sender, queue] : queues) {
+        std::sort(queue.begin(), queue.end(), [](const Pending& a, const Pending& b) {
+            return a.nonce != b.nonce ? a.nonce < b.nonce : a.id < b.id;
+        });
+        const auto nonce = spent.at(sender);
+        if (queue.front().nonce > nonce) continue;
+        mempool::DisplacedNonces conflicts(nonce);
+        std::vector<crypto::Hash256> displaced;
+        for (const auto& tx : queue) {
+            if (conflicts.drops(tx.nonce, tx.id, tx.inputs)) displaced.push_back(tx.id);
+        }
+        // Keep the competing head until its dependent suffix is gone.
+        // Replaying an interrupted cleanup can then derive the same set.
+        std::reverse(displaced.begin(), displaced.end());
+        removeTransactions(directoryConfig, displaced);
     }
 #ifndef _WIN32
     // A previous cleanup can stop after unlink and before directory fsync.

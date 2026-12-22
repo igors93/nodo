@@ -282,13 +282,18 @@ NodeRuntime AuthenticatedReplayBase::install(
   const auto &generation = proof.directory().rootPath();
   const auto ensure = [](const std::filesystem::path &path) {
     const auto status = std::filesystem::symlink_status(path);
-    if (std::filesystem::is_directory(status)) return;
-    if (std::filesystem::exists(status) || !std::filesystem::create_directory(path))
+    if (!std::filesystem::is_directory(status) &&
+        (std::filesystem::exists(status) || !std::filesystem::create_directory(path)))
       throw std::runtime_error("Unsafe checkpoint installation directory.");
+    // A retry may see a directory created just before a failed parent sync.
     storage::AtomicFile::syncParent(path);
   };
   ensure(generation.parent_path());
   ensure(generation);
+  ensure(proof.directory().historyDirectoryPath());
+  ensure(proof.directory().checkpointsDirectoryPath());
+  ensure(proof.directory().checkpointSnapshotsDirectoryPath());
+  ensure(proof.snapshotPagesDirectory());
   // An interrupted generation is unreachable while the genesis manifest
   // is active. Isolate its partial tables before retrying, even if a crash
   // happened in the middle of an index write.
@@ -316,6 +321,9 @@ NodeRuntime AuthenticatedReplayBase::install(
     if (!prior || crypto::sha256(prior->encode()) != base->proofHash()) {
       throw std::runtime_error("Conflicting finality proof in installation directory.");
     }
+    // A previous installer may have stopped between rename and parent sync.
+    // Reestablish durability before the runtime manifest can name this proof.
+    storage::AtomicFile::syncParent(proof.checkpointPath(anchor.height));
   }
   storage::AtomicFile::notifyFaultHookForTesting("bootstrap.checkpoint", generation);
   const auto bytes = proof.saveSnapshot(anchor.height, snapshot);
@@ -328,6 +336,7 @@ NodeRuntime AuthenticatedReplayBase::install(
     if (readHeader(path) != blockHeader) {
       throw std::runtime_error("Conflicting checkpoint header in installation directory.");
     }
+    storage::AtomicFile::syncParent(path);
   } else {
     storage::AtomicFile::writeTextFile(path, blockHeader.encode());
   }

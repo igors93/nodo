@@ -40,7 +40,9 @@ using Hash = crypto::Hash256;
 using Status = FinalizedBlockStoreStatus;
 using Result = FinalizedBlockStoreResult;
 
-constexpr std::string_view magic = "NODO_FINALIZATION_COMMIT_V2\n";
+constexpr std::string_view previousMagic = "NODO_FINALIZATION_COMMIT_V2\n";
+constexpr std::string_view magic = "NODO_FINALIZATION_COMMIT_V3\n";
+static_assert(previousMagic.size() == magic.size());
 constexpr std::size_t maxBackup = 16 * 1024 * 1024;
 
 struct Artifact {
@@ -57,6 +59,13 @@ struct Journal {
   std::optional<std::string> summary;
   std::optional<std::string> round;
   std::vector<Artifact> artifacts;
+  struct Metadata {
+    Hash summary;
+    Hash round;
+  };
+  // V2 recorded only the before-images. New appends also bind the exact
+  // published bytes until the journal releases the signing barrier.
+  std::optional<Metadata> published;
 
   std::string encode() const {
     serialization::CanonicalWriter out;
@@ -74,13 +83,16 @@ struct Journal {
       out.writeHash(item.digest);
       out.writeBool(item.existed);
     }
+    out.writeHash(published.value().summary);
+    out.writeHash(published.value().round);
     const auto payload = out.byteString();
     return std::string(magic) + crypto::sha256(payload).toBytes() + payload;
   }
 
   static Journal decode(const std::string &bytes) {
     constexpr auto offset = magic.size() + 32;
-    if (!bytes.starts_with(magic) || bytes.size() < offset ||
+    const bool legacy = bytes.starts_with(previousMagic);
+    if ((!legacy && !bytes.starts_with(magic)) || bytes.size() < offset ||
         crypto::sha256(std::string_view(bytes).substr(offset)).toBytes() !=
             bytes.substr(magic.size(), 32)) {
       throw std::runtime_error("Damaged finalization transaction journal.");
@@ -110,6 +122,7 @@ struct Journal {
     for (std::uint32_t i = 0; i < count; ++i) {
       result.artifacts.push_back({in.readHash(), in.readBool()});
     }
+    if (!legacy) result.published = Metadata{in.readHash(), in.readHash()};
     in.requireFullyConsumed();
     return result;
   }
@@ -226,7 +239,7 @@ void maintainUnderLock(const NodeDataDirectoryConfig &dir, const NodeRuntime &ru
 }
 
 bool isAppendJournal(const std::string &bytes) {
-  return bytes.starts_with(magic);
+  return bytes.starts_with(magic) || bytes.starts_with(previousMagic);
 }
 
 Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
@@ -339,12 +352,17 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
   journal.summary = backup(dir.runtimeSnapshotPath());
   journal.round = backup(dir.consensusRecoveryPath());
   journal.undo = PersistentChainStore::captureAppendUndo(directory, parent.latestBlockHeight());
+  const auto summary = runtime.serialize() + "\n";
+  if (summary.size() > maxBackup)
+    throw std::length_error("Runtime summary exceeds the finalization recovery limit.");
+  const auto cursor = consensus::ConsensusRecoveryStore::encode(
+      runtime.consensusRoundManager().currentState());
+  journal.published = Journal::Metadata{crypto::sha256(summary), crypto::sha256(cursor)};
   const auto bytes = journal.encode();
   // Every record written here must also be readable by the restart path.
   (void)Journal::decode(bytes);
   const auto target = journal.target.toFileContents();
   const auto original = journal.parent.toFileContents();
-  const auto summary = runtime.serialize() + "\n";
   auto success = Result::stored(journal.target, tipPath);
   try {
     AtomicFile::writeTextFile(pending, bytes);
@@ -378,10 +396,7 @@ Result publish(const NodeDataDirectoryConfig &dir, NodeRuntime &runtime,
       runtime.setEncodedState(std::move(execution.encoded));
     }
     AtomicFile::writeTextFile(dir.runtimeSnapshotPath(), summary);
-    if (!consensus::ConsensusRecoveryStore::save(
-            dir.consensusRecoveryPath(), runtime.consensusRoundManager().currentState())) {
-      throw std::runtime_error("Unable to advance the consensus recovery state.");
-    }
+    AtomicFile::writeTextFile(dir.consensusRecoveryPath(), cursor);
     // The only publication point. No write needed to load the new height
     // may follow it. The same manifest also covers a multi-block append.
     AtomicFile::writeTextFile(dir.manifestPath(), target);
@@ -435,6 +450,13 @@ void recover(const NodeDataDirectoryConfig &dir, const std::string &bytes) {
     throw std::runtime_error("Manifest matches neither side of the finalization journal.");
   }
   AtomicFile::syncParent(dir.manifestPath());
+  if (journal.published) {
+    const auto summary = backup(dir.runtimeSnapshotPath());
+    const auto cursor = backup(dir.consensusRecoveryPath());
+    if (!summary || !cursor || crypto::sha256(*summary) != journal.published->summary ||
+        crypto::sha256(*cursor) != journal.published->round)
+      throw std::runtime_error("Published metadata differs from the finalization journal.");
+  }
   PersistentChainStore store(dir.chainStoreDirectoryPath(), true,
                              PersistentChainStore::OpenMode::FULL_SCAN);
   auto previous = journal.parent.latestBlockHash();

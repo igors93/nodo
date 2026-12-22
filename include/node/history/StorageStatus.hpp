@@ -65,6 +65,8 @@ struct StorageStatusReport {
 
   std::uint64_t archiveSegments = 0;
   std::uint64_t archiveSegmentsSealed = 0;
+  std::uint64_t archiveFirstLocalIndex = 0;
+  bool archiveInventoryReadable = false;
   std::uint64_t archiveBytes = 0;
   ArchivalSelfAuditCounters selfAudit;
 

@@ -252,6 +252,10 @@ re-verify locally. Selecting it leaves the installed replay base unchanged.
 To release scheduled snapshots the engine requires a verified pruning
 base and checks the scheduled snapshots against their checkpoints and
 the corresponding local finalized blocks above the installed base.
+Before removing an older fast-sync cache, verify the newest cache's
+identity, block hash and state root against the selected tip, installed
+checkpoint or local finalized block. A self-consistent cache from another
+history cannot justify removal.
 
 For a positive finalized tip `T`, the first height protected by settlement
 is `T - ((T - 1) mod 43200)`. At 43,200 the node still protects heights
@@ -279,7 +283,10 @@ separate store. It requires an independent pin at the latest confirmed
 checkpoint, verifies the retained scheduled snapshots and replays the
 certified suffix to the published tip. It checks the store, recovery
 journals, conflicts and local finality alarm before and after processing
-the proofs. An incomplete check leaves the covered range empty.
+the proofs. It binds the result to one runtime manifest and retention
+publication. Recheck the exact recovery proof and the retained snapshots
+after the last response. A changed publication, pending maintenance, missing
+segment history or incomplete check leaves the covered range empty.
 
 For every segment intersecting the candidate prefix, the rehearsal checks
 membership in the pinned archive index and the finalized end hash. It
@@ -324,8 +331,10 @@ writer with access to the data directory.
 
 [PruningTests](../../tests/node/history/PruningTests.cpp) kills the writer
 after publishing each journal and manifest, after removing each scheduled
-snapshot and cache file, and after removing the journal. Windows also tests
-the durable retirement of each name. Restart checks the surviving files,
+snapshot, released page and cache file, and after removing the journal.
+Recovery repeats the journal directory barrier before any new removal
+and the page directory barrier before publishing the new retention policy.
+Windows also tests the durable retirement of each name. Restart checks the surviving files,
 the published counts and the unchanged block inventory.
 
 ## Audit modes

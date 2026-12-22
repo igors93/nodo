@@ -2,6 +2,7 @@
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "../common/TestFramework.hpp"
 
+#include "consensus/ConsensusRecoveryStore.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
 #include "node/FinalizedBlockStore.hpp"
@@ -248,10 +249,27 @@ void run() {
     fixture.check(target, published ? live : seed);
   }
 
+  // Existing V2 directories have the same append payload without the two
+  // new digests. Exercise both outcomes of that recovery path.
+  for (const std::string cut : {"lost-manifest-rename", "before-cleanup"}) {
+    const Directory target(scratch.root / ("v2-" + cut));
+    auto image = model.cuts.at(cut);
+    auto &bytes = image.at(journal).value();
+    constexpr std::string_view magic = "NODO_FINALIZATION_COMMIT_V3\n";
+    constexpr auto digest = crypto::Hash256::SIZE;
+    require(bytes.starts_with(magic) && bytes.size() > magic.size() + 3 * digest,
+            "Missing V3 finalization journal");
+    const auto body = bytes.substr(magic.size() + digest, bytes.size() - magic.size() - 3 * digest);
+    bytes = "NODO_FINALIZATION_COMMIT_V2\n" + crypto::sha256(body).toBytes() + body;
+    model.restore(seed, target, image);
+    fixture.check(target, cut == "before-cleanup" ? live : seed);
+  }
+
   // These images violate a completed barrier. If storage lost acknowledged
   // bytes, refusing startup is the only safe outcome for either reload mode.
   for (const auto &lost : {journal, live.chainStoreDirectoryPath() / "finality.dat",
                            live.chainStoreDirectoryPath() / "tipstate.pages",
+                           live.runtimeSnapshotPath(),
                            FinalizedBlockStore::blockFilePath(live, 3), live.consensusRecoveryPath()}) {
     const Directory target(scratch.root / ("broken-" + lost.filename().string()));
     auto image = model.cuts.at("before-cleanup");
@@ -265,6 +283,25 @@ void run() {
               "Lost acknowledged data bypassed recovery: " + lost.filename().string());
     }
   }
+  // A syntactically valid cursor at the expected height can still belong
+  // to a different round. Recovery cannot invent progress on behalf of
+  // a signer that was blocked throughout the pending append.
+  const Directory mixed(scratch.root / "mixed-round");
+  model.restore(seed, mixed, model.cuts.at("before-cleanup"));
+  const auto cursor = mixed.consensusRecoveryPath();
+  const auto original = consensus::ConsensusRecoveryStore::load(cursor);
+  require(original && consensus::ConsensusRecoveryStore::save(cursor,
+              {original->height(), original->round(), original->proposerAddress(),
+               original->roundStartedAt() + 1}),
+          "Cannot build a different cursor at the same height");
+  for (const bool full : {false, true}) {
+    const auto result = RuntimeStateLoader::loadFromDataDirectory(
+        mixed, fixture.genesis, fixture.peer, full);
+    require(!result.loaded() && fs::exists(FinalizedBlockStore::commitJournalPath(mixed)),
+            "Mixed consensus cursor at the right height escaped recovery");
+  }
+  AtomicFile::writeTextFile(cursor, AtomicFile::readTextFile(live.consensusRecoveryPath()));
+  fixture.check(mixed, live);
 }
 } // namespace
 

@@ -30,6 +30,12 @@ struct HistoryWriteResult {
   }
 };
 
+struct LocalArchiveRange {
+  std::uint64_t firstIndex = 0;
+  std::uint64_t count = 0;
+  std::uint64_t bytes = 0;
+};
+
 /*
  * HistoryStore persists checkpoints, checkpoint snapshots and archive segment
  * commitments under <data-dir>/history (storage schema v2).
@@ -80,7 +86,8 @@ public:
   std::filesystem::path snapshotPagesDirectory() const;
   // Called under the history writer after a verified retention release, or
   // to finish an interrupted publication. Never removes a snapshot.
-  void recoverSnapshotPages(bool afterRelease = false) const;
+  // Only explicit cleanup should enumerate page names on a clean store.
+  void recoverSnapshotPages(bool afterRelease = false, bool cleanMarkerTemps = false) const;
   std::optional<std::vector<unsigned char>>
   loadSnapshotBytes(std::uint64_t height, std::uint64_t maxBytes) const;
   std::optional<FullProtocolStateSnapshot>
@@ -96,6 +103,13 @@ public:
   loadSegmentCommitments(std::uint64_t count) const;
   // Number of commitments stored contiguously from segment zero.
   std::uint64_t contiguousSegmentCommitmentCount() const;
+
+  // A pinned checkpoint stores only the frontier for the omitted prefix.
+  // Enumerate local commitments in absolute order through the last published
+  // checkpoint. A gap invalidates the entire result, including visitor output.
+  std::optional<LocalArchiveRange> localArchive(
+      const NodeRuntimeManifest &manifest,
+      const std::function<void(const archive::ArchiveSegmentCommitment &)> &visit = {}) const;
 
   // Parses "<decimal>.<extension>" with canonical decimal and no other text.
   static std::optional<std::uint64_t>

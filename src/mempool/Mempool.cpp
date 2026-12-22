@@ -1,4 +1,5 @@
 #include "core/BlockCapacity.hpp"
+#include "mempool/DisplacedNonces.hpp"
 #include "mempool/Mempool.hpp"
 #include "core/TransactionTypePolicy.hpp"
 
@@ -561,11 +562,16 @@ std::size_t Mempool::pruneExpired(std::int64_t currentTime) {
 std::size_t Mempool::removeConflicting(const std::string &sender,
                                        std::uint64_t upToNonce) {
   std::size_t removed = 0;
+  DisplacedNonces conflicts(upToNonce);
   // The iterator pins the old version, even as the live queue advances.
   for (auto it = m_bySenderNonce.lower_bound({sender, 0});
-       it != m_bySenderNonce.end() && it->first.first == sender && it->first.second <= upToNonce;
+       it != m_bySenderNonce.end() && it->first.first == sender;
        ++it) {
-    if (removeTransaction(it->second)) ++removed;
+    if (!removed && it->first.second > upToNonce) break;
+    const auto *pending = entry(it->second);
+    if (pending && conflicts.drops(it->first.second, it->second,
+                                   pending->transaction().inputCoinLotIds()) &&
+        removeTransaction(it->second)) ++removed;
   }
   return removed;
 }

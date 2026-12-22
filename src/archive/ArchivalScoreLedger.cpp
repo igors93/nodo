@@ -372,6 +372,37 @@ crypto::Hash256 ArchivalScoreLedger::digest() const {
   return crypto::taggedHash("ARCHIVE/LEDGER", writer.bytes());
 }
 
+namespace {
+void appendStatus(ArchiveReplicationReport &report,
+                  const config::HistoryParameters &parameters,
+                  SegmentReplicationStatus status) {
+  const auto target = parameters.archiveReplicationTarget();
+  status.scarcityMultiplierBasisPoints =
+      parameters.scarcityMultiplierBasisPoints(status.provenReplicas);
+  status.underReplicated = status.provenReplicas < target;
+  status.critical = status.provenReplicas <=
+      std::max<std::uint32_t>(1, parameters.archiveMinProvenReplicasBeforePrune());
+  if (status.underReplicated) report.underReplicatedSegments.push_back(status.segmentIndex);
+  if (status.critical) report.criticalSegments.push_back(status.segmentIndex);
+  report.minProvenReplicas = std::min(report.minProvenReplicas, status.provenReplicas);
+  report.historyBytes = checkedAdd(report.historyBytes, status.totalBytes);
+  report.provenReplicaBytes = checkedAdd(
+      report.provenReplicaBytes, checkedMultiply(status.totalBytes, status.provenReplicas));
+  report.targetReplicaBytes = checkedAdd(
+      report.targetReplicaBytes, checkedMultiply(status.totalBytes, target));
+  report.segments.push_back(status);
+}
+} // namespace
+
+void ArchiveReplicationReport::appendUnmeasured(
+    const config::HistoryParameters &parameters,
+    const ArchiveSegmentCommitment &segment) {
+  if (!segment.matchesParameters(parameters) || provenReplicaBytes ||
+      (!segments.empty() && segment.segmentIndex() != segments.back().segmentIndex + 1))
+    throw std::invalid_argument("Local archive commitments must form a contiguous range.");
+  appendStatus(*this, parameters, {segment.segmentIndex(), segment.totalBytes()});
+}
+
 ArchiveReplicationReport ArchiveReplicationReport::build(
     const config::HistoryParameters &parameters,
     const std::vector<ArchiveSegmentCommitment> &segments,
@@ -391,7 +422,6 @@ ArchiveReplicationReport ArchiveReplicationReport::build(
     }
     ++assigned[slot.segmentIndex];
   }
-  const std::uint32_t target = parameters.archiveReplicationTarget();
   std::uint64_t provenSum = 0;
   report.minProvenReplicas = segments.empty()
                                  ? 0
@@ -415,28 +445,8 @@ ArchiveReplicationReport ArchiveReplicationReport::build(
       }
     }
     status.provenReplicas = static_cast<std::uint32_t>(provenOperators.size());
-    status.scarcityMultiplierBasisPoints =
-        parameters.scarcityMultiplierBasisPoints(status.provenReplicas);
-    status.underReplicated = status.provenReplicas < target;
-    status.critical = status.provenReplicas <=
-                      std::max<std::uint32_t>(
-                          1, parameters.archiveMinProvenReplicasBeforePrune());
-    if (status.underReplicated) {
-      report.underReplicatedSegments.push_back(status.segmentIndex);
-    }
-    if (status.critical) {
-      report.criticalSegments.push_back(status.segmentIndex);
-    }
-    report.minProvenReplicas =
-        std::min(report.minProvenReplicas, status.provenReplicas);
     provenSum += status.provenReplicas;
-    report.historyBytes = checkedAdd(report.historyBytes, segment.totalBytes());
-    report.provenReplicaBytes = checkedAdd(
-        report.provenReplicaBytes,
-        checkedMultiply(segment.totalBytes(), status.provenReplicas));
-    report.targetReplicaBytes = checkedAdd(
-        report.targetReplicaBytes, checkedMultiply(segment.totalBytes(), target));
-    report.segments.push_back(status);
+    appendStatus(report, parameters, status);
   }
   report.averageProvenReplicasBasisPoints =
       segments.empty() ? 0 : (provenSum * kBasisPoints) / segments.size();
@@ -445,6 +455,8 @@ ArchiveReplicationReport ArchiveReplicationReport::build(
 
 std::vector<std::uint32_t>
 ArchiveReplicationReport::provenReplicasBySegment() const {
+  if (!segments.empty() && segments.front().segmentIndex != 0)
+    throw std::logic_error("A local archive suffix cannot supply a zero-based replica index.");
   std::vector<std::uint32_t> proven;
   proven.reserve(segments.size());
   for (const SegmentReplicationStatus &status : segments) {

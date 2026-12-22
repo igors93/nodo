@@ -7,7 +7,12 @@
 #include "node/FinalizedBlockStore.hpp"
 #include "node/ValidatorLifecycle.hpp"
 #include "node/history/CheckpointService.hpp"
+#include "node/history/DeferredCheckpoints.hpp"
+#include "node/history/HistoryPruningEngine.hpp"
 #include "node/history/HistoryStore.hpp"
+#include "node/history/RetainedHistory.hpp"
+#include "node/history/StorageMigration.hpp"
+#include "../FinalizationWorker.hpp"
 
 #include <algorithm>
 #include <set>
@@ -42,22 +47,47 @@ archive::ArchiveProviderRegistry providersAt(
   return registry;
 }
 
-void requireStableStore(const HistoryStore &store, const NodeRuntime &runtime) {
+struct Publication {
+  crypto::Hash256 runtime;
+  std::optional<crypto::Hash256> policy;
+  bool operator==(const Publication &) const = default;
+};
+
+Publication requireStableStore(const HistoryStore &store, const NodeRuntime &runtime) {
   const auto &chain = runtime.blockchain();
   const auto &genesis = runtime.config().genesisConfig();
+  const auto &network = genesis.networkParameters();
   const auto &directory = store.directory();
   namespace fs = std::filesystem;
   check(!fs::exists(fs::symlink_status(directory.pruningJournalPath())) &&
-            !fs::exists(fs::symlink_status(FinalizedBlockStore::commitJournalPath(directory))),
+            !fs::exists(fs::symlink_status(FinalizedBlockStore::commitJournalPath(directory))) &&
+            !finalization::Worker::pending(directory) && !DeferredCheckpoints::pending(directory),
         "Retention must wait for pending recovery.");
   CertifiedBlockAlarm::requireClear(directory);
+  check(StorageMigration::supportsHistoryLayout(directory), "Unsupported history schema.");
   const auto loaded = NodeDataDirectory::loadManifest(directory);
-  check(loaded.loaded() && loaded.manifest().genesisConfigId() == genesis.deterministicId() &&
-            loaded.manifest().latestBlockHeight() == chain.tipHeight() &&
-            loaded.manifest().latestBlockHash() == chain.tipHash() &&
-            loaded.manifest().checkpointHeight() == chain.baseHeight() &&
+  check(loaded.loaded(), "Missing or invalid runtime manifest.");
+  const auto &manifest = loaded.manifest();
+  check(manifest.genesisConfigId() == genesis.deterministicId() &&
+            manifest.networkName() == network.networkName() && manifest.chainId() == network.chainId() &&
+            manifest.protocolVersion() == network.protocolVersion() &&
+            manifest.latestBlockHeight() == chain.tipHeight() &&
+            manifest.latestBlockHash() == chain.tipHash() &&
+            manifest.latestStateRoot() == chain.tipStateRoot() &&
+            manifest.checkpointHeight() == chain.baseHeight() &&
             runtime.finalizationRegistry().highestFinalizedHeight() == chain.tipHeight() &&
             !store.conflictCount(), "Unsettled, conflicting or mismatched pruning store.");
+  if (const auto base = chain.replayBase()) {
+    check(manifest.checkpointId() == base->checkpointId() &&
+              manifest.checkpointProofHash() == base->proofHash() &&
+              manifest.checkpointAcceptedAt() == base->acceptedAt(),
+          "Installed checkpoint differs from the runtime.");
+  }
+  const auto policy = HistoryPruningEngine::loadManifest(directory);
+  RetainedHistory::checkAnchor(chain, policy);
+  Publication publication{crypto::sha256(manifest.toFileContents()), std::nullopt};
+  if (policy) publication.policy = crypto::sha256(policy->toFileContents());
+  return publication;
 }
 
 void inspectSegments(const HistoryStore &store, const NodeRuntime &runtime,
@@ -131,7 +161,7 @@ RehearsalResult PruningRehearsal::evaluate(
     const auto parameters = config::HistoryParameters::forNetwork(genesis.networkParameters().networkName());
     const auto &chain = runtime.blockchain();
     const auto tip = chain.tipHeight();
-    requireStableStore(store, runtime);
+    const auto publication = requireStableStore(store, runtime);
     const auto cadence = parameters.checkpointIntervalBlocks();
     check(anchor.isValid() && parameters.isCheckpointHeight(anchor.height) &&
               anchor.height > chain.baseHeight() && tip >= anchor.height &&
@@ -141,10 +171,8 @@ RehearsalResult PruningRehearsal::evaluate(
     check(anchor.height == confirmed - confirmed % cadence,
           "Retention requires the latest confirmed checkpoint.");
     const auto checkpoint = store.loadCheckpoint(anchor.height);
-    const auto snapshot = store.loadSnapshotBytes(anchor.height, parameters.maxSnapshotBytes());
-    check(checkpoint && snapshot, "Missing recovery checkpoint or snapshot.");
-    const auto recovered = AuthenticatedReplayBase::verifyRecovery(runtime, anchor, *checkpoint, *snapshot, now);
-    check(recovered && recovered->checkpointId() == anchor.checkpointId, "Checkpoint recovery failed.");
+    check(checkpoint && checkpoint->checkpointId() == anchor.checkpointId,
+          "Missing or mismatched recovery checkpoint.");
 
     RetentionInputs inputs;
     inputs.mode = experiment.mode;
@@ -153,19 +181,35 @@ RehearsalResult PruningRehearsal::evaluate(
     inputs.installedCheckpointHeight = chain.baseHeight();
     inputs.verifiedCheckpointHeights = {anchor.height};
     inputs.checkpointSnapshotHeights = {anchor.height};
-    inputs.holdGovernance(recovered->state().execution.governance);
+    {
+      const auto snapshot = store.loadSnapshotBytes(anchor.height, parameters.maxSnapshotBytes());
+      check(snapshot.has_value(), "Missing recovery snapshot.");
+      const auto recovered = AuthenticatedReplayBase::verifyRecovery(runtime, anchor, *checkpoint, *snapshot, now);
+      check(recovered && recovered->checkpointId() == anchor.checkpointId, "Checkpoint recovery failed.");
+      inputs.holdGovernance(recovered->state().execution.governance);
+    }
     const auto keep = std::max(experiment.retainedSnapshots,
                                parameters.minimumRetainedCheckpointSnapshots());
-    auto height = tip - tip % cadence;
-    for (std::uint32_t i = 0; i < keep; ++i) {
+    const auto verifySnapshot = [&](std::uint64_t height) {
       check(height && height >= chain.baseHeight() &&
                 CheckpointService::verifyStored(store.directory(), genesis, height).isAccepted(),
             "Missing or invalid retained recovery snapshot.");
       const auto retained = store.loadCheckpoint(height);
       check(retained && retained->fields().blockHash == chain.hashAtHeight(height),
             "Retained checkpoint belongs to another history.");
-      height -= cadence;
-    }
+      // The anchor ID omits the QC. Recovery used the exact local certificate.
+      if (height == checkpoint->height())
+        check(retained->encode() == checkpoint->encode(), "Recovery checkpoint proof changed.");
+    };
+    const auto verifyRetained = [&] {
+      auto height = tip - tip % cadence;
+      for (std::uint32_t i = 0; i < keep; ++i) {
+        verifySnapshot(height);
+        height -= cadence;
+      }
+      if (checkpoint->height() <= height) verifySnapshot(checkpoint->height());
+    };
+    verifyRetained();
     const auto interval = experiment.experimentalEpochBlocks
                               ? experiment.experimentalEpochBlocks : NODO_VALIDATOR_EPOCH_BLOCKS;
     check(interval <= NODO_VALIDATOR_EPOCH_BLOCKS, "Invalid rehearsal epoch length.");
@@ -174,9 +218,16 @@ RehearsalResult PruningRehearsal::evaluate(
     check(result.candidateBelowHeight > chain.baseHeight() + 1,
           "No local bodies are below all retention floors.");
     inspectSegments(store, runtime, *checkpoint, parameters, experiment, result);
-    // A proof source can be slow. Discard the calculation if finality
-    // advanced, a conflict appeared or a local transaction is pending.
-    requireStableStore(store, runtime);
+    // Proof collection can span a complete publication, including the
+    // retirement of its journal. Check both manifests and the recovery
+    // files again before reporting coverage for the original history.
+    check(requireStableStore(store, runtime) == publication,
+          "Published history changed during archival verification.");
+    check(anchor.height == checkpoint->height() && anchor.checkpointId == checkpoint->checkpointId(),
+          "Trusted checkpoint changed during archival verification.");
+    verifyRetained();
+    check(requireStableStore(store, runtime) == publication,
+          "Published history changed during snapshot verification.");
     result.coveredBelowHeight = result.candidateBelowHeight;
   } catch (const std::exception &error) {
     result.reason = error.what();

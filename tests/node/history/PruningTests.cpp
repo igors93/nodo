@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <iostream>
 #include <map>
+#include <set>
 #include <cstdlib>
 #include <string_view>
 
@@ -198,7 +199,7 @@ void testIsolatedRehearsal(const HistoryChainFixture &chain) {
   require(loaded.loaded(), loaded.reason());
   const auto &runtime = loaded.runtime();
   const auto checkpoint = store.loadCheckpoint(16).value();
-  const TrustedCheckpointAnchor pin{16, checkpoint.checkpointId()};
+  TrustedCheckpointAnchor pin{16, checkpoint.checkpointId()};
   const auto now = chain.timestampFor(24) + 1;
   const auto commitments = store.loadSegmentCommitments(checkpoint.fields().archiveSealedSegmentCount);
   require(commitments.has_value(), "Missing fixture segments.");
@@ -304,18 +305,67 @@ void testIsolatedRehearsal(const HistoryChainFixture &chain) {
               !std::filesystem::exists(copy.directory().pruningJournalPath()) &&
               store.snapshotHeights() == std::vector<std::uint64_t>({8, 16, 24}),
           "An isolated trial changed the real storage policy or files.");
-  // A publication interrupted while responses are in flight invalidates
-  // even an otherwise complete set of measurements.
-  unsafe = trial;
-  unsafe.response = [&](const auto &challenge) {
-    storage::AtomicFile::writeTextFile(copy.directory().pruningJournalPath(), "pending");
-    return respond(challenge);
+  using Atomic = storage::AtomicFile;
+  const auto directory = copy.directory();
+  const auto manifest = NodeDataDirectory::loadManifest(directory).manifest();
+  const NodeRuntimeManifest wrongRoot(
+      manifest.chainId(), manifest.networkName(), manifest.protocolVersion(), manifest.genesisConfigId(),
+      manifest.latestBlockHeight(), manifest.latestBlockHash(), crypto::sha256("wrong rehearsal root"),
+      manifest.validatorCount(), manifest.peerCount(), manifest.createdAt(), manifest.updatedAt());
+  Atomic::writeTextFile(directory.manifestPath(), wrongRoot.toFileContents());
+  require(NodeDataDirectory::loadManifest(directory).loaded(), "Fixture needs a readable manifest.");
+  blocked(trial, "The tip hash alone accepted a mismatched state root.");
+  Atomic::writeTextFile(directory.manifestPath(), manifest.toFileContents());
+
+  // Change the isolated store only when the last valid answer is ready.
+  // A failed callback must not masquerade as a successful regression test.
+  const auto changeDuringProofs = [&](auto change, const std::string &expected) {
+    auto interrupted = trial;
+    std::uint64_t answers = 0;
+    interrupted.response = [&](const auto &challenge) {
+      auto response = respond(challenge);
+      if (++answers == measured.verifiedResponses) change();
+      return response;
+    };
+    const auto result = inspect(interrupted);
+    require(!result.coveredBelowHeight && result.verifiedResponses == measured.verifiedResponses &&
+                result.reason.find(expected) != std::string::npos,
+            "Expected the completed responses to be discarded for " + expected + ". " + result.reason);
   };
-  const auto interruptedTrial = inspect(unsafe);
-  require(!interruptedTrial.coveredBelowHeight && interruptedTrial.verifiedResponses == 6 &&
-              interruptedTrial.reason.find("pending") != std::string::npos,
-          "Pruning rehearsal did not notice a pending transaction.");
-  blocked(trial, "Pruning rehearsal started during pending recovery.");
+  for (const auto &marker : {directory.pruningJournalPath(),
+                             directory.rootPath() / "finalization.maintenance.pending",
+                             directory.historyDirectoryPath() / "checkpoint.deferred"}) {
+    changeDuringProofs([&] { Atomic::writeTextFile(marker, "pending"); }, "pending");
+    blocked(trial, "Pruning rehearsal started during pending recovery.");
+    require(Atomic::removeDurable(marker), "Pending marker disappeared during rehearsal.");
+  }
+  for (const auto &path : {store.snapshotPath(24), store.snapshotPath(16), store.checkpointPath(16)}) {
+    const auto original = Atomic::readTextFile(path);
+    changeDuringProofs([&] { Atomic::removeDurable(path); }, "retained recovery snapshot");
+    Atomic::writeTextFile(path, original);
+  }
+  changeDuringProofs([&] { pin.checkpointId = old.checkpointId(); }, "Trusted checkpoint changed");
+  pin.checkpointId = checkpoint.checkpointId();
+  const auto updated = NodeRuntimeManifest::fromRuntime(
+      runtime, manifest.createdAt(), manifest.updatedAt() + 1);
+  changeDuringProofs([&] {
+    Atomic::writeTextFile(directory.manifestPath(), updated.toFileContents());
+  }, "Published history changed");
+  Atomic::writeTextFile(directory.manifestPath(), manifest.toFileContents());
+
+  // A real policy publication can finish and retire its journal without
+  // changing the finalized block or any of the retained recovery files.
+  changeDuringProofs([&] {
+    auto options = normalOptions();
+    options.mode = NodeStorageMode::ARCHIVE;
+    options.retainedCheckpointSnapshots = 3;
+    const auto published = HistoryPruningEngine::run(directory, genesis, options, now);
+    require(published.status == PruningRunStatus::NOOP && published.removedTargets.empty(),
+            "Expected a policy-only publication. " + published.reason);
+  }, "Published history changed");
+  require(inspect(trial).coveredBelowHeight == measured.coveredBelowHeight &&
+              blockFileCount(directory) == blocks && !std::filesystem::exists(directory.pruningJournalPath()),
+          "A fresh rehearsal did not recover after a completed policy publication.");
 }
 
 void testAllowList() {
@@ -617,18 +667,37 @@ void testBrokenSurvivor(const HistoryChainFixture &chain) {
   options.crashPoint = PruningCrashPoint::AFTER_PREPARE;
   require(!Engine::run(dir, chain.genesis(), options, chain.kBaseTimestamp).success(),
           "Cannot prepare interrupted pruning");
+  const auto mustKeepFallback = [&](std::string_view expected) {
+    std::string diagnostic;
+    try {
+      (void)Engine::recover(dir, chain.genesis());
+    } catch (const std::exception &error) {
+      diagnostic = error.what();
+    }
+    require(!diagnostic.empty() && diagnostic.find(expected) != std::string::npos &&
+                std::filesystem::exists(store.snapshotPath(8)) &&
+                std::filesystem::exists(dir.pruningJournalPath()) && !Engine::loadManifest(dir),
+            "Recovery must preserve the fallback and journal. " + diagnostic);
+  };
+  const auto conflicts = dir.checkpointConflictsDirectoryPath();
+  require(!std::filesystem::exists(conflicts) || std::filesystem::is_empty(conflicts),
+          "Unexpected checkpoint conflicts in fixture");
+  std::filesystem::remove(conflicts);
+  Atomic::writeTextFile(conflicts, "unreadable conflict inventory");
+  mustKeepFallback("conflict directory");
+  Atomic::removeDurable(conflicts);
+  const auto invalid = store.snapshotPath(32);
+  require(std::filesystem::create_directory(invalid), "Cannot create invalid snapshot entry");
+  mustKeepFallback("Invalid history entry");
+  std::filesystem::remove(invalid);
+  const auto deferred = dir.historyDirectoryPath() / "checkpoint.deferred";
+  Atomic::writeTextFile(deferred, "pending");
+  mustKeepFallback("checkpoint backfill");
+  Atomic::removeDurable(deferred);
   const auto last = store.snapshotPath(24);
   const auto backup = Atomic::readTextFile(last);
   Atomic::writeTextFile(last, "damaged");
-  bool refused = false;
-  try {
-    (void)Engine::recover(dir, chain.genesis());
-  } catch (const std::exception &) {
-    refused = true;
-  }
-  require(refused && std::filesystem::exists(store.snapshotPath(8)) &&
-              std::filesystem::exists(dir.pruningJournalPath()) && !Engine::loadManifest(dir),
-          "Recovery removed the last good fallback despite a damaged survivor");
+  mustKeepFallback("");
   Atomic::writeTextFile(last, backup);
   require(Engine::recover(dir, chain.genesis()).status == PruningRecoveryStatus::RECOVERED &&
               Engine::snapshotPruned(dir, 8), "Restoring the verified file did not permit recovery");
@@ -698,6 +767,13 @@ void interruptPruning(const std::filesystem::path &cwd) {
 #endif
 }
 
+std::set<std::string> snapshotPages(const HistoryStore &store) {
+  std::set<std::string> names;
+  for (const auto &entry : std::filesystem::directory_iterator(store.snapshotPagesDirectory()))
+    if (entry.path().extension() == ".page") names.insert(entry.path().filename().string());
+  return names;
+}
+
 void testForcedInterruption(HistoryChainFixture &chain) {
   chain.produce(8); // 8 and 16 released, 24 and 32 retained
   // Exercise mixed journals, including every checkpoint and every cache
@@ -712,6 +788,22 @@ void testForcedInterruption(HistoryChainFixture &chain) {
     storage::AtomicFile::writeTextFile(cache.snapshotPath(height),
         previous.state().digest().toBytes() + previous.state().encode());
   }
+  const auto &state = latest.state();
+  const FastSyncSnapshot unrelated(
+      state.genesisConfigId(), state.chainId(), state.networkName(), state.blockHeight(),
+      crypto::sha256("other finalized block"), state.stateRoot(), state.accountRoot(),
+      state.protocolDomainDigest(), state.accounts(), state.createdAt(), state.protocolDomains());
+  const auto genesis = chain.genesis();
+  require(unrelated.verifiesProtocolStateRoot(&genesis), "Fixture needs an internally valid state");
+  storage::AtomicFile::writeTextFile(cache.snapshotPath(32),
+                                    unrelated.digest().toBytes() + unrelated.encode());
+  const auto refused = HistoryPruningEngine::run(chain.directory(), genesis, normalOptions(),
+                                                 chain.kBaseTimestamp + 1);
+  require(!refused.success() && refused.reason.find("finalized tip") != std::string::npos &&
+              !std::filesystem::exists(chain.directory().pruningJournalPath()) &&
+              history.snapshotHeights().size() == 4 && cache.exists(8),
+          "A cache from another block permitted pruning. " + refused.reason);
+  storage::AtomicFile::writeTextFile(cache.snapshotPath(32), state.digest().toBytes() + state.encode());
   const auto planned = HistoryPruningEngine::plan(chain.directory(), chain.genesis(), normalOptions());
   require(planned.success() && planned.plan.checkpointSnapshotsToPrune.size() == 2 &&
               planned.plan.legacySnapshotsToPrune.size() == 3,
@@ -727,14 +819,47 @@ void testForcedInterruption(HistoryChainFixture &chain) {
     afterRemoval(std::to_string(h) + ".snapshot");
   for (const auto h : planned.plan.legacySnapshotsToPrune)
     afterRemoval(std::to_string(h) + ".fastsnap");
+  // Derive the page names from real snapshots. Sharing and partitioning
+  // can change the number of releases independently of the journal size.
+  const DirectoryCopy reference(chain, "pruned-reference");
+  const auto clean = HistoryPruningEngine::run(reference.directory(), chain.genesis(),
+                                                normalOptions(), chain.kBaseTimestamp + 1);
+  const auto survivors = snapshotPages(HistoryStore(reference.directory()));
+  const auto original = snapshotPages(history);
+  require(clean.success() && !survivors.empty() && survivors.size() < original.size(),
+          "Reference pruning did not release any snapshot pages");
+  for (const auto &page : original)
+    if (!survivors.contains(page)) afterRemoval(page);
   afterRemoval("journal.nodo");
   for (std::size_t i = 0; i < stops.size(); ++i) {
     const DirectoryCopy copy(chain, "stop-" + std::to_string(i));
     const auto dir = copy.directory();
     storage::AtomicFile::writeTextFile(copy.path() / "pruning.step", stops[i]);
     interruptPruning(copy.path());
+    if (stops[i] == "atomic.rename journal.nodo") {
+      storage::AtomicFile::writeTextFile(copy.path() / "pruning.step", "atomic.sync-parent journal.nodo");
+      interruptPruning(copy.path());
+      require(HistoryStore(dir).snapshotHeights().size() == 4 &&
+                  FastSyncSnapshotStore(dir.fastSyncSnapshotsDirectoryPath()).exists(8),
+              "Recovery released files before making PREPARE durable");
+    }
+    if (stops[i].starts_with("atomic.remove ") && stops[i].ends_with(".page")) {
+      storage::AtomicFile::writeTextFile(copy.path() / "pruning.step", "atomic.sync-parent publishing");
+      interruptPruning(copy.path());
+      require(std::filesystem::exists(dir.pruningJournalPath()) && !HistoryPruningEngine::loadManifest(dir),
+              "A page deletion was committed before the directory barrier");
+    }
     const auto result = HistoryPruningEngine::recover(dir, chain.genesis());
     const auto manifest = HistoryPruningEngine::loadManifest(dir);
+    const HistoryStore recovered(dir);
+    require(snapshotPages(recovered) == survivors &&
+                storage::AtomicFile::listTemporaryWriteFiles(recovered.snapshotPagesDirectory()).empty(),
+            "Snapshot page set differs after " + stops[i]);
+    for (const auto height : {24U, 32U}) {
+      const auto bytes = recovered.loadSnapshotBytes(height, parameters().maxSnapshotBytes());
+      require(bytes && bytes == history.loadSnapshotBytes(height, parameters().maxSnapshotBytes()),
+              "Surviving snapshot changed after " + stops[i]);
+    }
     const FastSyncSnapshotStore recoveredCache(dir.fastSyncSnapshotsDirectoryPath());
     require(result.status != PruningRecoveryStatus::QUARANTINED && manifest &&
                 manifest->prunedLegacySnapshots == 3 && recoveredCache.loadLatest() &&

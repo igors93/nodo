@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <string>
 
 namespace nodo::consensus {
 
@@ -31,6 +32,9 @@ public:
 
   static bool reserve(const std::filesystem::path &path,
                       const ConsensusRoundState &state, const VoteIntent &intent);
+
+  // Exact bytes used by save() and by the finalization journal.
+  static std::string encode(const ConsensusRoundState &state);
 
   static bool save(const std::filesystem::path &path,
                    const ConsensusRoundState &state);

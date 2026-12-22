@@ -346,6 +346,10 @@ void testCertifiedAlarmView() {
   alarm->blockBytes = "private evidence";
   {
     std::lock_guard lock(f.writer);
+    f.runtime.halt();
+    require(!f.server.publishCommittedView() &&
+                f.request("/status").at("certifiedBlockAlarm") == false,
+            "A storage halt alone must not report a certified divergence");
     f.runtime.haltForCertifiedBlock(alarm);
     require(!f.server.publishCommittedView(), "A halt replaced the authenticated state");
   }

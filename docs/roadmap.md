@@ -1213,8 +1213,8 @@ phase gate. Each unresolved contradiction below blocks that gate.
     distinguish verification, explicit installation and the scope of
     partial-history audits. See [operator instructions](development/sync-pruning-snapshots.md#installing-an-authenticated-base).
 
-  Phase 3.17 retains the pruning safety gate and the remaining evidence
-  requirements.
+  Item 3.17 enforces the local retention rules. Provider evidence and
+  recovery under failure remain in 6.9 and 9B.4.
 
 - [x] **3.5 · High · Separate authenticated checkpoint headers from block bodies.**
   [AuthenticatedCheckpointHeader](../include/core/AuthenticatedCheckpointHeader.hpp)
@@ -1505,9 +1505,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   2,881. C++ and Python agreed on 17,376 inputs. The documented command
   checks passed for 234 CLI calls and eight daemon sessions with live RPC.
 
-- [ ] **3.17 · Critical · Bound normal-node history and recover from authenticated checkpoints.**
+- [x] **3.17 · Critical · Bound normal-node history and recover from authenticated checkpoints.**
   [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md)
-  defines the retention rules. The following local capabilities are implemented.
+  defines the retention rules for the following local operations.
 
   - [x] [Checkpoint continuation](../src/node/history/FullProtocolStateSnapshot.cpp)
     binds prior validator scores, unsettled participation, the evidence
@@ -1517,24 +1517,29 @@ phase gate. Each unresolved contradiction below blocks that gate.
   - [x] [Local installation](development/sync-pruning-snapshots.md#installing-an-authenticated-base)
     publishes the proof, state, indexes, signing cursor and up to four
     verified successors with one manifest. Stream longer verification
-    requests. Test [process death](../tests/node/history/CheckpointInstallCrashTests.cpp),
+    requests. Test [process death and interrupted retries](../tests/node/history/CheckpointInstallCrashTests.cpp),
     [voting, production, settlement and restart](../tests/node/history/AuthenticatedHeightTests.cpp)
     and [HTTP queries](../tests/node/NodeRpcServerHttpTests.cpp).
   - [x] [Exercise the planner](../tests/node/history/PruningTests.cpp) with
     a verified recovery replay, retention floors, signed responses from
     distinct operators and segment membership in an isolated history.
-    Rehearsal results cannot authorize deletion. Interrupt each permitted
-    snapshot or cache removal and recover the journal.
+    Recheck the publication, pin and surviving snapshots after proof
+    collection. Reject changes during the trial. Rehearsal results cannot
+    authorize deletion. Interrupt each permitted snapshot, page and cache
+    removal. Repeat recovery after a second interruption and compare
+    surviving bytes with an uninterrupted release.
   - [x] [Measure one million linked bodies](development/bounded-history-benchmark.md)
-    from genesis and above a pin. The Windows reader retained at most
-    eleven resident bodies and sixteen cached hashes in both runs.
+    from genesis and above a pin. Across [24 reopenings](development/bounded-history-windows-317.csv)
+    the Windows reader retained at most eleven resident bodies and
+    sixteen cached hashes. Both runs removed their temporary stores.
 
-  **Remaining gate.** The measured memory bound applies to history access.
+  **Enforced V1 limits.** The measured memory bound applies to history access.
   Item 3.19 bounds development tree updates and pages old monetary rows.
   Live state, retained obligations and immutable disk history can still grow.
-  V1 keeps every local body and reports zero authorized deletions. Preserve
-  this restriction until the protocol can prove operator independence,
-  assignments, sufficient finalized replicas and retrieval under failure.
+  V1 keeps every local body and reports zero authorized body deletions.
+  Its journal accepts only scheduled snapshots and derived caches.
+  A successor must prove operator independence, assignments, sufficient
+  finalized replicas and retrieval under failure before enabling deletion.
   Provider proofs belong to 6.9, cooperative settlement to 6.11 and
   recovery drills to 9B.4. A paid hour grants no deletion authority.
   Network acquisition of authenticated snapshots remains in 5.3.

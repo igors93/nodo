@@ -743,7 +743,7 @@ void RuntimeBlockPipeline::removeFinalizedTransactionsFromMempool(
 
   // A peer may finalize a different payment at a locally queued nonce.
   // In-memory finalization has no journal to remove those conflicts.
-  // Retain higher nonces before repricing the remaining queue.
+  // Keep later nonces only up to the first spend of displaced change.
   for (const auto &record : runtime.blockchain().latestBlock().records()) {
     if (!record.sourceTransactionId()) continue;
     const auto tx = core::Transaction::decode(record.payload());

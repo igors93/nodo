@@ -79,6 +79,26 @@ sixteen hashes and eleven total resident bodies in the reader. After
 10,000 blocks the process peak increased by 48 KiB in the genesis run
 and by 20 KiB in the checkpoint run.
 
+## Repeating the checkpoint recovery check
+
+For the 3.17 review, both processes ran concurrently on Windows x64 with
+GCC 16.2.0, CMake Release and `-O1 -DNDEBUG`. The Windows checkpoint run
+also exercises cleanup of page paths longer than 260 characters. The
+benchmark uses an extended path for removing its private tree and ordinary
+paths for the node. Check both the exit status and removal of the private
+directory. The last CSV row precedes cleanup.
+
+The [24 measurements](bounded-history-windows-317.csv) include twelve
+reopenings per run. All reported 27 opening reads, 11 resident bodies and
+16 cached hashes. Both processes exited successfully and removed their
+temporary stores. Growth is the change in peak process memory between
+10,000 and 1,000,000 appended bodies.
+
+| Starting height | Final height | Peak bytes | Growth | Store bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 1,000,000 | 10,022,912 | 64 KiB | 961,763,052 |
+| 8 | 1,000,008 | 15,351,808 | 16 KiB | 961,762,592 |
+
 ## Scope
 
 This is a storage and indexing workload. Its million linked bodies exercise

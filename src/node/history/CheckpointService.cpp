@@ -107,6 +107,7 @@ void requireAccepted(const CheckpointVerificationResult &result,
 void verifyReplayedCheckpoint(const HistoryStore &history,
                               const CheckpointArtifacts &artifacts,
                               const ProtocolReplayState &replay,
+                              const EpochCheckpoint &epoch,
                               const crypto::ProtocolCryptoContext &context) {
   const auto height = artifacts.checkpoint.height();
   const auto stored = history.loadCheckpoint(height);
@@ -119,6 +120,12 @@ void verifyReplayedCheckpoint(const HistoryStore &history,
   requireAccepted(FinalizedStateCheckpointVerifier::verifyCertificate(
                       *stored, replay.validatorSetHistory.setAt(height), context),
                   "retained certificate verification");
+  // A retired snapshot no longer supplies its own participation check.
+  // The replayed round and signers still determine settlement. Alternate
+  // vote timestamps alone do not change that participation.
+  if (!epoch.matchesTip(height, stored->fields().blockHash, stored->quorumCertificate()))
+    throw std::runtime_error("Retained certificate disagrees with replayed participation at height " +
+                             std::to_string(height));
 }
 
 } // namespace
@@ -487,6 +494,7 @@ void CheckpointService::persistIntermediateCheckpoints(
     const auto record = runtime.finalizationRegistry().findRecordForHeight(height);
     const auto validators = replay.validatorSetHistory.setAt(height);
     if (!record || !record->matchesBlock(*block) ||
+        !BlockTransportCapacity::fitsFinalized(*block, validators.size(), *record) ||
         !record->verify(validators, context.policy(), context.validatorSignatureProvider()))
       throw std::runtime_error("Missing verified finality at intermediate checkpoint.");
     EpochRewardSettlementService::verifySettlement(epoch, *block, replay.execution.supply,
@@ -525,7 +533,7 @@ void CheckpointService::persistIntermediateCheckpoints(
     if (policy && policy->lastFinalizedHeight == tip &&
         policy->includesPrunedSnapshot(height) &&
         !std::filesystem::exists(std::filesystem::symlink_status(history.snapshotPath(height)))) {
-      verifyReplayedCheckpoint(history, artifacts, replay, context);
+      verifyReplayedCheckpoint(history, artifacts, replay, epoch, context);
       continue;
     }
     const auto saved = persist(history, genesis, artifacts);
@@ -737,7 +745,7 @@ CheckpointBackfillResult CheckpointService::replayCheckpoints(
                 block.previousHash(), block.timestamp(), replay,
                 record.quorumCertificate(), epoch, store, source, base.get(), &frontier);
       if (action == ReplayAction::VERIFY) {
-        verifyReplayedCheckpoint(store, artifacts, replay, context);
+        verifyReplayedCheckpoint(store, artifacts, replay, epoch, context);
         if (!std::filesystem::exists(std::filesystem::symlink_status(store.snapshotPath(height)))) {
           if (!policy || !policy->includesPrunedSnapshot(height))
             throw std::runtime_error("Unexplained missing checkpoint snapshot at height " +

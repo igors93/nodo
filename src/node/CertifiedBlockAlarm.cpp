@@ -1,6 +1,7 @@
 #include "node/CertifiedBlockAlarm.hpp"
 
 #include "FinalizationTransaction.hpp"
+#include "consensus/ConsensusRecoveryStore.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
 #include "node/FinalizedBlockStore.hpp"
 #include "node/ProtocolStateTransition.hpp"
@@ -287,8 +288,21 @@ void CertifiedBlockAlarm::requireStagedParent(const Directory &dir, const NodeRu
   // The local batch builder can have an unpublished certified suffix. It
   // must still extend the exact durable parent and respect all three gates.
   const auto loaded = NodeDataDirectory::loadManifest(dir);
-  if (!loaded.loaded() || loaded.manifest().latestBlockHeight() >= runtime.blockchain().tipHeight()) {
+  if (!loaded.loaded()) throw std::runtime_error("Cannot verify the staged consensus parent.");
+  const auto published = loaded.manifest().latestBlockHeight();
+  // The development batch helper cannot resume a durable vote by signing
+  // a fresh PRECOMMIT. Only the explicit directory path can reconcile
+  // an intent or reuse a previously signed vote with its exact timestamp.
+  std::optional<consensus::ConsensusRecoveryStore::VoteIntent> pendingVote;
+  const auto saved = consensus::ConsensusRecoveryStore::load(
+      dir.consensusRecoveryPath(), &pendingVote);
+  if (!saved || saved->height() - 1 != published || pendingVote ||
+      saved->votedPrevote() || saved->lockedBlockHash())
+    throw std::runtime_error("Local batch signing requires a clear durable consensus round.");
+  if (published >= runtime.blockchain().tipHeight()) {
     consensus::requirePublishedTip(runtime, dir);
+    if (saved->serialize() != runtime.consensusRoundManager().currentState().serialize())
+      throw std::runtime_error("Local batch differs from the durable consensus round.");
     return;
   }
   requireClear(dir);

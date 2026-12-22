@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 namespace {
@@ -244,6 +245,22 @@ int main() {
             60, 1, "validator-f", 1900000030, std::nullopt, 0, true, false
         );
         assert(!nodo::consensus::ConsensusRecoveryStore::save(path, unsafeState));
+    }
+
+    // Both the plain state and a hex-encoded reservation must fit the
+    // reader's limit before either can replace a valid signing record.
+    {
+        using namespace nodo::consensus;
+        const ConsensusRoundState state(61, 1, "validator-g", 1900000040);
+        const ConsensusRoundState large(61, 1, std::string(1 << 20, 'a'), 1900000040);
+        const ConsensusRoundState largeIntent(61, 1, std::string(1 << 19, 'b'), 1900000040);
+        if (!ConsensusRecoveryStore::save(path, state) ||
+            ConsensusRecoveryStore::save(path, large) ||
+            ConsensusRecoveryStore::reserve(path, largeIntent,
+                {nodo::test::testHash("intent"), 1900000041}) ||
+            nodo::storage::AtomicFile::readTextFile(path) != ConsensusRecoveryStore::encode(state)) {
+            throw std::runtime_error("Oversized recovery record replaced the original round.");
+        }
     }
 
     // Nil votes retain both distinct signatures and never create a lock.

@@ -29,9 +29,9 @@ governanceVotingWeight(const core::ValidatorRegistryEntry &entry) {
   return entry.eligibleForConsensus() ? entry.consensusWeight() : 0;
 }
 
-// Execute only the sender's contiguous prefix on a disposable overlay.
-// In particular, an untrusted count from a peer or a pending file never
-// influences the charge. Even a successful preview publishes no changes.
+// Replay the retained sender queue on a disposable overlay. A replacement
+// changes the IDs of its outputs, so a balance check alone cannot establish
+// that subsequent transactions can still spend their named inputs.
 bool simulate(const core::Transaction &incoming,
               const TransactionAdmissionContext &context, std::string &reason) {
   const auto *runtime = context.runtime();
@@ -57,10 +57,10 @@ bool simulate(const core::Transaction &incoming,
   }
   auto accounts = preview.accountStateView();
   auto timestamp = std::max(context.finalizedBlockTimestamp() + 1, incoming.timestamp());
-  const auto prefix = context.mempool().pendingForSender(incoming.fromAddress());
-  for (const auto *pending : prefix) {
-    if (pending->transaction().nonce() >= incoming.nonce()) break;
-    timestamp = std::max(timestamp, pending->transaction().timestamp());
+  const auto queue = context.mempool().pendingForSender(incoming.fromAddress());
+  for (const auto *pending : queue) {
+    if (pending->transaction().nonce() != incoming.nonce())
+      timestamp = std::max(timestamp, pending->transaction().timestamp());
   }
   core::BlockCapacity meter;
   const auto apply = [&](const core::Transaction &tx) {
@@ -81,11 +81,16 @@ bool simulate(const core::Transaction &incoming,
     accounts = execution.accounts();
     return true;
   };
-  for (const auto *pending : prefix) {
+  for (const auto *pending : queue) {
     if (pending->transaction().nonce() >= incoming.nonce()) break;
     if (!apply(pending->transaction())) return false;
   }
-  return apply(incoming);
+  if (!apply(incoming)) return false;
+  for (const auto *pending : queue) {
+    if (pending->transaction().nonce() > incoming.nonce() &&
+        !apply(pending->transaction())) return false;
+  }
+  return true;
 }
 
 } // namespace

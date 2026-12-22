@@ -1,6 +1,7 @@
 #include "../common/ConsensusPhaseTestFixtures.hpp"
 #include "../common/TestFramework.hpp"
 
+#include "consensus/ConsensusRecoveryStore.hpp"
 #include "core/DomainTree.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
@@ -178,6 +179,44 @@ void rejection() {
               AtomicFile::readTextFile(dir.manifestPath()) == before,
           "Unverified QC was admitted despite an invalid signature: " + invalid.reason);
   checkBlocked(f, dir);
+}
+
+void stagedSigningRespectsDurableVotes() {
+  const Fixture f;
+  const crypto::Signer signer(f.validator, f.provider);
+  const auto valid = f.candidate();
+  for (const bool completed : {false, true}) {
+    const Scratch scratch;
+    const auto &dir = scratch.dir;
+    f.init(dir);
+    auto runtime = f.load(dir);
+    test::admitConsensusTestTransfer(runtime, f.user, 1, start + 9);
+    const auto path = dir.consensusRecoveryPath();
+    if (completed) {
+      (void)consensus::signLocalFinalityVote(runtime, dir, valid.block(), start + 11, signer);
+    } else {
+      require(consensus::ConsensusRecoveryStore::reserve(
+                  path, runtime.consensusRoundManager().currentState(),
+                  {crypto::sha256("pending-vote"), start + 11}),
+              "Failed to persist a test vote intent");
+    }
+    const auto original = AtomicFile::readTextFile(path);
+    // A batch caller omits the directory to delay publication. It must
+    // still see the reservation belonging to the attached history.
+    const auto conflict = RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+        runtime, {1, 1, 1, start + 20}, signer);
+    require(conflict.status() == RuntimeBlockPipelineStatus::VOTE_BUILD_FAILED &&
+                runtime.blockchain().tipHeight() == 0 && !Alarm::pending(dir) &&
+                AtomicFile::readTextFile(path) == original,
+            "Staging bypassed durable vote slots: " + conflict.reason());
+    if (completed) {
+      const auto retry = RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
+          runtime, {1, 1, 1, start + 10}, signer, &dir);
+      require(retry.finalized() && retry.certificate().encode() == valid.certificate().encode() &&
+                  f.load(dir).blockchain().tipHash() == valid.block().hash(),
+              "Explicit retry failed to reuse the durable vote: " + retry.reason());
+    }
+  }
 }
 
 void localStorageFailure() {
@@ -436,6 +475,7 @@ int main() {
     if (std::wstring_view(::GetCommandLineW()) == childCommand) return runCrashProbe();
 #endif
     rejection();
+    stagedSigningRespectsDurableVotes();
     localStorageFailure();
     coldPageFailure();
     executionFailures();

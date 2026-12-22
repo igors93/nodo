@@ -286,12 +286,16 @@ void testRemoveTemporaryWriteFiles() {
   std::filesystem::create_directories(root);
 
   const auto tmp1 = root / "a.nodo.tmp.111";
-  const auto tmp2 = root / "b.nodo.tmp.222";
+  const auto tmp2 = root / "b.nodo.tmp.222.333.444";
   const auto real = root / "c.nodo";
 
   nodo::storage::AtomicFile::writeTextFile(tmp1, "t1");
   nodo::storage::AtomicFile::writeTextFile(tmp2, "t2");
   nodo::storage::AtomicFile::writeTextFile(real, "real");
+  const auto preserved = {"c.tmp.operator.nodo", "c.nodo.tmp.1.2", "c.nodo.tmp.1..3",
+                          ".tmp.1.2.3", "c.nodo.tmp.1.2.3.copy", "c.nodo.tmp.1.2.3.4"};
+  for (const auto *name : preserved)
+    nodo::storage::AtomicFile::writeTextFile(root / name, "keep");
 
   const std::size_t removed =
       nodo::storage::AtomicFile::removeTemporaryWriteFiles(root);
@@ -300,6 +304,10 @@ void testRemoveTemporaryWriteFiles() {
   assert(!std::filesystem::exists(tmp1));
   assert(!std::filesystem::exists(tmp2));
   assert(std::filesystem::exists(real));
+  for (const auto *name : preserved) {
+    if (nodo::storage::AtomicFile::readTextFile(root / name) != "keep")
+      throw std::runtime_error("Temporary cleanup changed unrelated data");
+  }
 
   std::filesystem::remove_all(root);
 }

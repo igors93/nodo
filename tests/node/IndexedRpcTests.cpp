@@ -278,8 +278,8 @@ void checkSuffix(const HistoryChainFixture &source) {
       base, config::HistoryParameters::developmentLocal().maxSnapshotBytes()).value();
   const auto boundary = source.artifact(base).block();
   const auto first = source.artifact(base + 1).block();
-  const auto last = source.artifact(base + 4).block();
-  const auto now = source.timestampFor(base + 4) + 30;
+  const auto last = source.artifact(base + 8).block();
+  const auto now = source.timestampFor(last.index()) + 30;
   const auto checkUnavailable = [&](const Rpc &rpc) {
     require(rpc.block(boundary.hash()).at("status") == "UNAVAILABLE" &&
                 rpc.request("/block/8").at("status") == "UNAVAILABLE" &&
@@ -295,6 +295,10 @@ void checkSuffix(const HistoryChainFixture &source) {
         checkpoint, snapshot, checkpoint.fields().blockTimestamp + 1, boundary.header());
     Rpc rpc(runtime, dir);
     checkUnavailable(rpc);
+    const auto archive = rpc.call("nodo_getArchiveStatus", Json::object());
+    require(archive.at("inventoryReadable") == true && archive.at("firstLocalIndex") == 2 &&
+                archive.at("sealedSegments") == 2 && archive.at("committedSegments") == 0,
+            "A checkpoint frontier cannot stand in for locally stored segments");
     require(rpc.transaction(transfer(first).sourceId().toHex()).contains("error"),
             "Future transaction exposed before import");
     {
@@ -331,6 +335,27 @@ void checkSuffix(const HistoryChainFixture &source) {
   verifyRoutes(rpc, first);
   verifyRoutes(rpc, source.artifact(base + 2).block());
   verifyRoutes(rpc, last);
+  const auto localArchive = rpc.call("nodo_getStorageStatus", Json::object()).at("archive");
+  const auto status = rpc.call("nodo_getArchiveStatus", Json::object());
+  const auto replication = rpc.call("nodo_getArchiveReplication", Json::object());
+  const auto &report = replication.at("report");
+  const auto bytes = history.loadSegmentCommitment(2)->totalBytes() +
+                     history.loadSegmentCommitment(3)->totalBytes();
+  require(localArchive.at("inventoryReadable") == true && localArchive.at("firstLocalIndex") == 2 &&
+              localArchive.at("segments") == 2 && localArchive.at("bytes") == bytes &&
+              status.at("committedSegments") == 2 && status.at("sealedSegments") == 4 &&
+              status.at("historyBytes") == bytes && replication.at("measured") == false &&
+              report.at("segmentCount") == 2 && report.at("historyBytes") == bytes &&
+              report.at("segments").at(0).at("segment") == 2 &&
+              report.at("segments").at(1).at("segment") == 3 &&
+              report.at("provenReplicaBytes") == 0,
+          "Archive diagnostics must count only the stored suffix using absolute segment IDs");
+  const HistoryStore local(dir);
+  require(storage::AtomicFile::removeDurable(local.segmentCommitmentPath(2)),
+          "Missing test archive segment");
+  require(rpc.call("nodo_getArchiveReplication", Json::object()).contains("error") &&
+              rpc.call("nodo_getArchiveStatus", Json::object()).at("inventoryReadable") == false,
+          "An internal gap was reported as an empty or complete local archive");
 }
 
 void checkIndexRecovery(const HistoryChainFixture &source) {
@@ -523,7 +548,7 @@ int main() {
       source.produce(height - source.height());
       checkCost(source);
       if (height == 8) publishTwoTransfers(source);
-      if (height == 12) checkSuffix(source);
+      if (height == 32) checkSuffix(source);
     }
     checkIndexRecovery(source);
     checkRetentionPublication(source);

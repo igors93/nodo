@@ -2,6 +2,7 @@
 #define NODO_TESTS_COMMON_HISTORY_CHAIN_FIXTURE_HPP
 
 #include "TestFramework.hpp"
+#include "TemporaryTree.hpp"
 #include "app/CommandLineInterface.hpp"
 #include "config/GenesisRegistry.hpp"
 #include "node/FinalizedBlockArtifactCodec.hpp"
@@ -26,7 +27,8 @@ public:
       : m_path(std::filesystem::temp_directory_path() /
                ("nodo-history-" + name)) {
     std::error_code ec;
-    std::filesystem::remove_all(m_path, ec);
+    std::filesystem::remove_all(m_cleanupPath, ec);
+    require(!ec, "Cannot clear the previous history fixture: " + ec.message());
     run({"init", "--data-dir", m_path.string(), "--peer-id", peerId(),
          "--endpoint", "127.0.0.1:9911", "--timestamp",
          std::to_string(kBaseTimestamp)},
@@ -38,7 +40,7 @@ public:
 
   ~HistoryChainFixture() {
     std::error_code ec;
-    std::filesystem::remove_all(m_path, ec);
+    std::filesystem::remove_all(m_cleanupPath, ec);
   }
 
   HistoryChainFixture(const HistoryChainFixture &) = delete;
@@ -99,6 +101,7 @@ public:
 
 private:
   std::filesystem::path m_path;
+  const std::filesystem::path m_cleanupPath = temporaryTreeCleanupPath(m_path);
 };
 
 } // namespace nodo::test

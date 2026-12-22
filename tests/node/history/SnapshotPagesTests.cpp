@@ -1,5 +1,6 @@
 #include "../../common/AuthenticatedCheckpointFixture.hpp"
 #include "../../common/TestFramework.hpp"
+#include "../../common/TemporaryTree.hpp"
 #include "node/history/HistoryStore.hpp"
 #include "storage/AtomicFile.hpp"
 
@@ -22,11 +23,12 @@ namespace fs = std::filesystem;
 struct Scratch {
   fs::path root = fs::temp_directory_path() /
       ("nodo-pages-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::path cleanup = test::temporaryTreeCleanupPath(root);
   Scratch() { require(fs::create_directory(root), "Cannot create test directory"); }
   ~Scratch() {
     Atomic::setFaultHookForTesting(nullptr);
     std::error_code ec;
-    fs::remove_all(root, ec);
+    fs::remove_all(cleanup, ec);
   }
   HistoryStore store(const std::string &name) const {
     return HistoryStore(NodeDataDirectoryConfig(root / name));
@@ -96,6 +98,15 @@ void testRecovery(const Scratch &scratch, const Bytes &first, const Bytes &secon
   const auto baseline = scratch.store("survivors");
   require(baseline.saveSnapshot(16, second).stored(), "Cannot save survivor");
   const auto survivors = pages(baseline);
+  const auto folder = baseline.snapshotPagesDirectory();
+  const auto orphan = folder / "publishing.tmp.1.2.3.tmp.4.5.6";
+  const auto unrelated = folder / "publishing.tmp.1.2.3.notes";
+  Atomic::writeTextFile(orphan, "16.snapshot");
+  Atomic::writeTextFile(unrelated, "keep");
+  baseline.recoverSnapshotPages(false, true);
+  require(!fs::exists(orphan) && Atomic::readTextFile(unrelated) == "keep" &&
+              pages(baseline) == survivors && baseline.loadSnapshotBytes(16, second.size()) == second,
+          "Explicit recovery must remove only retired publication markers");
   for (const auto *step : {"atomic.write.page", "atomic.sync.page", "atomic.rename.page",
                            "atomic.write.snapshot", "atomic.sync.snapshot", "atomic.rename.snapshot"}) {
     const auto store = scratch.store(step);

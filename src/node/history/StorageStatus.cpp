@@ -181,14 +181,17 @@ StorageStatusReport::collect(const NodeDataDirectoryConfig &directory) {
     }
     report.archiveSegmentsSealed =
         parameters.sealedSegmentCount(report.finalizedHeight);
-  } catch (const std::exception &) {
-  }
-
-  report.archiveSegments = store.contiguousSegmentCommitmentCount();
-  if (const auto commitments = store.loadSegmentCommitments(report.archiveSegments)) {
-    for (const auto &commitment : *commitments) {
-      report.archiveBytes += commitment.totalBytes();
+    if (manifest.loaded()) {
+      if (const auto range = store.localArchive(manifest.manifest())) {
+        report.archiveSegments = range->count;
+        report.archiveFirstLocalIndex = range->firstIndex;
+        report.archiveBytes = range->bytes;
+        report.archiveInventoryReadable = true;
+      }
     }
+  } catch (const std::exception &) {
+    // Keep the other diagnostics available, but flag an unreadable inventory
+    // separately from an empty suffix.
   }
   try {
     const auto manifestV2 = HistoryPruningEngine::loadManifest(directory);
@@ -264,6 +267,8 @@ std::string StorageStatusReport::serializeJson() const {
       << "}"
       << ",\"archive\":{\"segments\":" << archiveSegments
       << ",\"sealedSegments\":" << archiveSegmentsSealed
+      << ",\"firstLocalIndex\":" << archiveFirstLocalIndex
+      << ",\"inventoryReadable\":" << (archiveInventoryReadable ? "true" : "false")
       << ",\"bytes\":" << archiveBytes
       << ",\"selfAudit\":{\"challenges\":" << selfAudit.challenges
       << ",\"passed\":" << selfAudit.passed
@@ -303,6 +308,7 @@ std::string StorageStatusReport::serializeText() const {
       << "\n"
       << "Archive segment commitments: " << archiveSegments << " of "
       << archiveSegmentsSealed << " sealed (" << archiveBytes << " bytes)\n"
+      << "Archive inventory: " << (archiveInventoryReadable ? "readable" : "unavailable") << "\n"
       << "Archival self-audit: " << selfAudit.passed << "/"
       << selfAudit.challenges << " passed\n";
   for (const StorageCategoryUsage &entry : usage) {

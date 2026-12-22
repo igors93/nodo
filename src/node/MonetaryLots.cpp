@@ -1,5 +1,6 @@
 #include "node/MonetaryLots.hpp"
 
+#include "core/MonetaryOutput.hpp"
 #include "core/TransactionTypePolicy.hpp"
 #include "core/TransactionPayload.hpp"
 #include "crypto/ProtocolCryptoContext.hpp"
@@ -38,13 +39,6 @@ constexpr std::size_t maxBytes = serialization::kMaxObjectBytes;
 
 void check(bool condition, const char *message) {
   if (!condition) throw std::invalid_argument(message);
-}
-
-Hash output(const Hash &origin, std::uint32_t slot) {
-  Writer writer;
-  writer.writeHash(origin);
-  writer.writeUInt32(slot);
-  return crypto::taggedHash("LOT", writer.byteString());
 }
 
 Hash allocation(const Hash &genesis, const std::string &owner) {
@@ -285,7 +279,7 @@ struct MonetaryLots::Data {
     switch (tx.type()) {
     case Type::TRANSFER:
       check(sender != to && to != treasury, "Invalid transfer destination.");
-      credit(output(id, 0), to, amount);
+      credit(core::monetaryOutputId(id, 0), to, amount);
       break;
     case Type::BURN:
       burn(Burn(id, height, FeeEconomics::accountingEpoch(height), sender, amount, Reason::VOLUNTARY_BURN));
@@ -301,16 +295,16 @@ struct MonetaryLots::Data {
       change = change + amount;
       break;
     case Type::GOVERNANCE_PROPOSE:
-      reserve(output(id, 0));
+      reserve(core::monetaryOutputId(id, 0));
       break;
     case Type::GOVERNANCE_EXECUTE:
       setBalance(treasury, treasuryInitial - treasurySpent,
                  balances.accountOrDefault(treasury).nonce());
-      credit(output(id, 0), payment.recipient, payment.amount);
+      credit(core::monetaryOutputId(id, 0), payment.recipient, payment.amount);
       break;
     default: break; // Fee-only orders have already been checked above.
     }
-    if (change.isPositive()) credit(output(id, 1), sender, change);
+    if (change.isPositive()) credit(core::changeLotId(id), sender, change);
   }
 
   // Rebuild only the indexes for retained orders on cold load. Never
@@ -436,8 +430,8 @@ struct MonetaryLots::Data {
   void decision(const Hash &id, bool refund) {
     live.set(sequenceKey('o', count - 1), {});
     const auto d = indexDecision(id, refund);
-    if (refund) credit(output(id, 2), d.owner, d.amount);
-    else burn(Burn(output(id, 0), height, FeeEconomics::accountingEpoch(height),
+    if (refund) credit(core::monetaryOutputId(id, 2), d.owner, d.amount);
+    else burn(Burn(core::monetaryOutputId(id, 0), height, FeeEconomics::accountingEpoch(height),
                    d.owner, d.amount, Reason::GOVERNANCE_DEPOSIT_BURN));
   }
 
@@ -833,7 +827,7 @@ void MonetaryLots::settle(ProtocolExecutionState &state, core::AccountStateView 
             "Could not release the proposal deposit.");
     } else {
       state.supply = state.supply - deposit.amount;
-      state.burns.add(*next->burns.find(output(id, 0)));
+      state.burns.add(*next->burns.find(core::monetaryOutputId(id, 0)));
     }
   }
   for (const auto &record : slashes) {

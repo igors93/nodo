@@ -10,6 +10,7 @@
 #include "node/NodeRuntime.hpp"
 #include "node/history/HistoryStore.hpp"
 #include "storage/PersistentChainStore.hpp"
+#include "../tests/common/TemporaryTree.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -70,12 +71,13 @@ class TemporaryStore {
 public:
   const fs::path path = fs::canonical(fs::temp_directory_path()) /
       ("nodo-bounded-benchmark-" + std::to_string(Clock::now().time_since_epoch().count()));
+  const fs::path cleanup = test::temporaryTreeCleanupPath(path);
   TemporaryStore() {
     require(fs::create_directory(path), "Cannot create a private benchmark directory.");
   }
   ~TemporaryStore() {
     std::error_code error;
-    fs::remove_all(path, error);
+    fs::remove_all(cleanup, error);
     if (error) std::cerr << "Temporary store remains at " << path << '\n';
   }
 };

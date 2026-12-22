@@ -86,7 +86,8 @@ int runCrashProbe() {
   Atomic::setFaultHookForTesting([](std::string_view event, const fs::path &path) {
     std::string step(event);
     if (event == "bootstrap.body") step += "." + std::to_string(baseHeight + ++stagedBodies);
-    if (event == "atomic.rename") step += "." + path.filename().string();
+    if (event == "atomic.rename" || event == "atomic.sync-parent")
+      step += "." + path.filename().string();
     if (step != killAt) return;
 #ifdef _WIN32
     if (!::TerminateProcess(::GetCurrentProcess(), interrupted)) std::_Exit(2);
@@ -245,6 +246,18 @@ void testPublication(const HistoryChainFixture &source, const Package &package,
       const storage::HistoryWriteLock lock(directory.rootPath());
       consensus::requirePublishedTip(before.runtime(), directory);
     }
+    if (step == "atomic.rename.8.checkpoint" || step == "atomic.rename.8.snapshot" ||
+        step == "atomic.rename.header.nodo") {
+      // The first process died with the name visible but its parent still
+      // unsynced. Require a second process to reach that exact barrier
+      // before it can switch the runtime to the recovered generation.
+      const auto name = step.substr(std::string_view("atomic.rename.").size());
+      Atomic::writeTextFile(target.path() / "install.step", "atomic.sync-parent." + name);
+      interruptInstallation(target.path());
+      require(Atomic::readTextFile(directory.manifestPath()) == previous &&
+                  !reload(directory, false).runtime().blockchain().hasSnapshotBase(),
+              "A retry published the checkpoint before syncing " + name);
+    }
     package.install(directory);
   }
   verifyPublished(directory, package, old.runtime(), false);
@@ -270,7 +283,9 @@ int main() {
     source.produce(tipHeight);
     const Package package(source.directory());
     int index = 0;
-    for (const auto *step : {"bootstrap.checkpoint", "bootstrap.snapshot", "bootstrap.header",
+    for (const auto *step : {"atomic.sync-parent.checkpoints", "atomic.rename.8.checkpoint",
+                             "atomic.rename.8.snapshot", "atomic.rename.header.nodo",
+                             "bootstrap.checkpoint", "bootstrap.snapshot", "bootstrap.header",
                              "bootstrap.body.9", "bootstrap.body.10", "bootstrap.store",
                              "atomic.rename.epoch_monetary_report.nodo",
                              "atomic.rename.epoch_treasury_report.nodo", "atomic.rename.epoch_reports.cursor",

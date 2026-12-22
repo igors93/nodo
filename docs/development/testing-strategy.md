@@ -85,6 +85,29 @@ Block 1 remained readable at height 1,024. These measurements describe
 the fixed-account workload on one machine. Use the cache counts as the
 regression check and measure process memory separately on each platform.
 
+## Storage checks before consensus work
+
+Use the following CTest cases when changing the [Phase 3](../roadmap.md#phase-3--state-execution-and-storage-engine)
+paths shared by block production, recovery and voting. Each case name
+can be used with `ctest --test-dir "$BUILD" -R`.
+
+| Area | Representative tests | Required observations |
+| --- | --- | --- |
+| 3.1–3.5 | `IncrementalStateHotPathTests`, `AuthenticatedHeightTests`, `SnapshotHeightConsumerTests` | Reload, replay and block selection agree above a nonzero base. Changing the exact pinned certificate invalidates reuse of the RPC view. |
+| 3.6–3.7, 3.14–3.15 | `FinalizationCrashTests`, `StoragePowerLossTests`, `CertifiedAlarmRecoveryTests`, `StorageMigrationTests` | Recover a complete version. Refuse a mismatched published summary or signing cursor. Preserve pending votes and certified divergence evidence. Exercise both outcomes of legacy journal recovery. |
+| 3.8–3.9, 3.13 | `IndexedRpcTests`, `RpcConcurrencyTests`, `DaemonRpcProgressTests` | Queries see a single finalized height. A later alarm remains observable during a halt. A retained suffix uses absolute indices. Check progress while readers hold older views. |
+| 3.10–3.12, 3.16, 3.18 | `BlockCapacityPathsTests`, `AmountCompatibilityTests`, `MeteredAdmissionTests`, `StakeBackingTests`, `MonetaryLotsPipelineTests` | Keep charges, backing and balances consistent. Exercise both rejected local replacements and certified competing payments. Interrupt removal of a dependent pending queue and compare restart with replay. |
+| 3.17 | `CheckpointInstallCrashTests`, `AuthenticatedHeightTests`, `PruningTests` | Interrupt installation and recovery twice. Invalidate a rehearsal during proof collection. Check each released snapshot, page and cache against an uninterrupted run. Keep all local bodies. |
+| 3.19–3.20 | `IncrementalTipStateTests`, `CheckpointPublicationTests`, `SnapshotPagesTests`, `RetainedHistoryTests` | Check paged state and proofs, delayed exports, interrupted pruning and settlement participation after snapshot retirement. |
+
+For the phase exit, report the combined one-million-block and
+one-million-account workload separately from the [bounded history
+reader](bounded-history-benchmark.md). Compare block production latency
+with and without concurrent RPC traffic under the same workload.
+Keep physical block removal disabled under the [retention rules](../spec/adr-0014-bounded-storage-and-proof-of-archival.md#physical-retention).
+Successor storage in 3.21 and 3.22 requires its own recovery and
+conservation tests before enabling those transitions.
+
 ## Successor funding decisions
 
 Run `python -B scripts/verify_genesis_funding_vectors.py -v` for the

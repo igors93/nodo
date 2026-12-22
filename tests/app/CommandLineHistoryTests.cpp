@@ -139,6 +139,22 @@ int main() {
       run(batch, {"checkpoint", "audit-suffix"});
       batch.produce(1);
       require(batch.height() == 13, "production after batch installation failed");
+      batch.produce(3);
+      const auto segments = run(batch, {"archive", "segments", "--json"});
+      require(contains(segments, "\"segment\":2,\"firstHeight\":9") &&
+                  contains(segments, "\"segment\":3,\"firstHeight\":13") &&
+                  !contains(segments, "\"segment\":0") &&
+                  contains(run(batch, {"archive", "self-audit"}), "Segment 3 (heights 13-16") &&
+                  contains(run(batch, {"archive", "self-audit", "--segment", "1"}, false),
+                           "outside the locally committed archive range"),
+              "Local archival commands must use the authenticated suffix and its real indices");
+      const auto activation = nodo::node::FinalizedBlockStore::blockFilePath(batch.directory(), 11);
+      const auto saved = activation.string() + ".held";
+      std::filesystem::rename(activation, saved);
+      const auto failed = run(batch, {"archive", "self-audit"}, false);
+      std::filesystem::rename(saved, activation);
+      require(contains(failed, "activation block is unavailable"),
+              "A missing activation block must not be replaced by the challenge seed");
     }
     const auto body = nodo::node::FinalizedBlockStore::blockFilePath(chain.directory(), 8);
     const auto other = nodo::node::FinalizedBlockStore::blockFilePath(chain.directory(), 9);

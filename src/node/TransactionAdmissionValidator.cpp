@@ -207,14 +207,13 @@ TransactionAdmissionResult checkPrice(
 
 TransactionAdmissionResult checkQueue(
     const core::Transaction& transaction, const core::AccountStateView& accounts,
-    const mempool::Mempool& mempool, const crypto::CryptoPolicy& policy,
+    mempool::Mempool& preview, const crypto::CryptoPolicy& policy,
     crypto::SecurityContext context
 ) {
-    const auto state = validateTransactionAgainstRuntimeState(transaction, accounts, mempool);
+    const auto state = validateTransactionAgainstRuntimeState(transaction, accounts, preview);
     if (!state.accepted()) return state;
     // CLI persistence must enforce the same quotas, replacement rate, and
     // eviction eligibility as daemon and RPC submissions.
-    auto preview = mempool;
     const auto result = preview.admitTransaction(transaction, policy, context,
                                                 transaction.timestamp());
     if (!result.success()) {
@@ -462,10 +461,12 @@ TransactionAdmissionResult TransactionAdmissionValidator::validateNetworkSubmiss
         );
     }
 
-    const auto queue = checkQueue(transaction, admission.accounts(), admission.mempool(),
+    auto projected = admission.mempool();
+    const auto queue = checkQueue(transaction, admission.accounts(), projected,
                                   policy, context);
     if (!queue.accepted()) return queue;
-    if (!TransactionAdmissionPolicy::validateDomain(transaction, admission, policyReason)) {
+    if (!TransactionAdmissionPolicy::validateDomain(
+            transaction, admission.withMempool(projected), policyReason)) {
         return TransactionAdmissionResult::rejected(
             TransactionAdmissionStatus::DOMAIN_REJECTED, policyReason);
     }

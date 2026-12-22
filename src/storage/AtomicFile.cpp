@@ -40,8 +40,25 @@ std::string monotonicSuffix() {
 
 bool hasTemporaryWriteMarker(const std::filesystem::path &path) {
   const auto filename = path.filename();
-  return filename.native().find(std::filesystem::path(TEMPORARY_WRITE_MARKER).native()) !=
-         std::filesystem::path::string_type::npos;
+  const auto &name = filename.native();
+  static const auto marker = std::filesystem::path(TEMPORARY_WRITE_MARKER).native();
+  const auto pos = name.rfind(marker);
+  if (pos == std::filesystem::path::string_type::npos || pos == 0) return false;
+  // Accept the original single number and the current pid.clock.serial
+  // suffix. An unrelated file can legitimately contain ".tmp.".
+  unsigned fields = 1;
+  bool digits = false;
+  for (auto i = pos + marker.size(); i < name.size(); ++i) {
+    if (name[i] >= '0' && name[i] <= '9') {
+      digits = true;
+    } else if (name[i] == '.' && digits && fields < 3) {
+      ++fields;
+      digits = false;
+    } else {
+      return false;
+    }
+  }
+  return digits && (fields == 1 || fields == 3);
 }
 
 // Keep the descriptor used for writing open until the durability barrier.
@@ -350,7 +367,7 @@ AtomicFile::listTemporaryWriteFiles(const std::filesystem::path &directory) {
   }
 
   for (const auto &entry : std::filesystem::directory_iterator(directory)) {
-    if (!entry.is_regular_file()) {
+    if (!std::filesystem::is_regular_file(entry.symlink_status())) {
       continue;
     }
 

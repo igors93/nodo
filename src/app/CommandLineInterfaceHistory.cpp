@@ -484,6 +484,8 @@ CommandLineResult archiveStatus(const CommandLineOptions &options,
       << "Archive segment size: " << context.parameters.archiveSegmentBlocks()
       << " blocks\n"
       << "Sealed segments: " << report.archiveSegmentsSealed << "\n"
+      << "Archive inventory: " << (report.archiveInventoryReadable ? "readable" : "unavailable") << "\n"
+      << "First local segment index: " << report.archiveFirstLocalIndex << "\n"
       << "Committed segments: " << report.archiveSegments << " ("
       << report.archiveBytes << " bytes of history)\n"
       << "Replication target: " << context.parameters.archiveReplicationTarget()
@@ -498,19 +500,14 @@ CommandLineResult archiveStatus(const CommandLineOptions &options,
 CommandLineResult archiveSegments(const CommandLineOptions &options,
                                   const DirectoryContext &context) {
   const node::HistoryStore store(context.directory);
-  const auto commitments =
-      store.loadSegmentCommitments(store.contiguousSegmentCommitmentCount());
-  if (!commitments) {
-    return failure("Archive segment commitments are inconsistent.");
-  }
   std::ostringstream out;
   if (options.outputJson) {
     out << "{\"segments\":[";
   }
-  for (std::size_t index = 0; index < commitments->size(); ++index) {
-    const archive::ArchiveSegmentCommitment &c = (*commitments)[index];
+  bool first = true;
+  const auto range = store.localArchive(context.manifest, [&](const auto &c) {
     if (options.outputJson) {
-      out << (index == 0 ? "" : ",") << "{\"segment\":" << c.segmentIndex()
+      out << (first ? "" : ",") << "{\"segment\":" << c.segmentIndex()
           << ",\"firstHeight\":" << c.firstHeight()
           << ",\"lastHeight\":" << c.lastHeight()
           << ",\"bytes\":" << c.totalBytes() << ",\"pieces\":" << c.pieceCount()
@@ -522,11 +519,13 @@ CommandLineResult archiveSegments(const CommandLineOptions &options,
           << " pieces=" << c.pieceCount() << " id=" << c.segmentId().toHex()
           << "\n";
     }
-  }
+    first = false;
+  });
+  if (!range) return failure("Archive segment commitments are inconsistent.");
   if (options.outputJson) {
     out << "]}\n";
-  } else if (commitments->empty()) {
-    out << "No sealed archive segments yet.\n";
+  } else if (!range->count) {
+    out << "No locally committed archive segments yet.\n";
   }
   return CommandLineResult::success(out.str());
 }
@@ -537,12 +536,17 @@ CommandLineResult archiveSelfAudit(const CommandLineOptions &options,
                                    const DirectoryContext &context) {
   const config::HistoryParameters &parameters = context.parameters;
   const node::HistoryStore store(context.directory);
-  const std::uint64_t committed = store.contiguousSegmentCommitmentCount();
-  if (committed == 0) {
+  const auto range = store.localArchive(context.manifest);
+  if (!range) return failure("Archive segment commitments are inconsistent.");
+  if (!range->count) {
     return failure("No sealed archive segment is committed yet.");
   }
   const std::uint64_t segmentIndex =
-      options.segmentProvided ? options.segmentIndex : committed - 1;
+      options.segmentProvided ? options.segmentIndex : range->firstIndex + range->count - 1;
+  if (segmentIndex < range->firstIndex || segmentIndex - range->firstIndex >= range->count) {
+    return failure("Segment " + std::to_string(segmentIndex) +
+                   " is outside the locally committed archive range.");
+  }
   const auto commitment = store.loadSegmentCommitment(segmentIndex);
   if (!commitment) {
     return failure("Segment " + std::to_string(segmentIndex) +
@@ -590,15 +594,18 @@ CommandLineResult archiveSelfAudit(const CommandLineOptions &options,
     fields.operatorId = "local-self-audit";
     fields.bondRawUnits = parameters.archiveMinBondPerSlotRawUnits();
     fields.declaredCapacityBytes = commitment->totalBytes();
-    fields.registeredHeight = 1;
-    registry.registerProvider(
-        archive::ArchiveProviderRegistration::sign(fields, key),
-        parameters);
-    const std::uint64_t activation =
-        1 + parameters.archiveProviderActivationDelayBlocks();
+    // The local exercise starts with the first real block after the base.
+    // Activation and challenge each need the hash at their own height.
+    fields.registeredHeight = context.manifest.checkpointHeight() + 1;
+    if (registry.registerProvider(archive::ArchiveProviderRegistration::sign(fields, key),
+                                  parameters) != archive::ArchiveRegistrationStatus::REGISTERED)
+      throw std::runtime_error("cannot register the local audit identity");
+    const auto activation = fields.registeredHeight + parameters.archiveProviderActivationDelayBlocks();
+    if (activation > parameters.challengeSeedHeight(round))
+      throw std::runtime_error("the local audit identity is not active at the seed height");
     const auto activationBlock = source(activation);
-    registry.activateAt(activation, activationBlock ? activationBlock->blockHash
-                                                    : seedBlock->blockHash);
+    if (!activationBlock || registry.activateAt(activation, activationBlock->blockHash) != 1)
+      throw std::runtime_error("the local activation block is unavailable");
 
     const archive::ArchivalChallenge challenge = archive::ArchivalChallenge::derive(
         parameters, key.address().value(), *commitment, round,

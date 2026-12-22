@@ -1203,6 +1203,8 @@ std::string NodeRpcServer::handleArchiveStatus() const {
         << ",\"pieceBytes\":" << parameters.archivePieceBytes()
         << ",\"sealedSegments\":" << report.archiveSegmentsSealed
         << ",\"committedSegments\":" << report.archiveSegments
+        << ",\"firstLocalIndex\":" << report.archiveFirstLocalIndex
+        << ",\"inventoryReadable\":" << (report.archiveInventoryReadable ? "true" : "false")
         << ",\"historyBytes\":" << report.archiveBytes
         << ",\"replicationTarget\":" << parameters.archiveReplicationTarget()
         << ",\"rewardShareBasisPoints\":"
@@ -1229,17 +1231,15 @@ std::string NodeRpcServer::handleArchiveReplication() const {
     const auto &network = pinned->finalized->config().genesisConfig().networkParameters();
     const auto parameters = config::HistoryParameters::forNetwork(network.networkName());
     const HistoryStore store(*m_dataDirectory);
-    const auto commitments =
-        store.loadSegmentCommitments(store.contiguousSegmentCommitmentCount());
-    if (!commitments || !pinned->matchesStorage(*m_dataDirectory)) {
+    const auto manifest = NodeDataDirectory::loadManifest(*m_dataDirectory);
+    if (!manifest.loaded()) return jsonError("Storage changed during the query.");
+    archive::ArchiveReplicationReport report;
+    const auto range = store.localArchive(manifest.manifest(), [&](const auto &segment) {
+      report.appendUnmeasured(parameters, segment);
+    });
+    if (!range || !pinned->matchesStorage(*m_dataDirectory)) {
       return jsonError("Archive segment commitments are inconsistent.");
     }
-    // Replication is measured only from on-chain archival proofs, which are
-    // not active yet; the report shows the byte targets and zero proven
-    // replicas rather than trusting announcements.
-    const archive::ArchiveReplicationReport report =
-        archive::ArchiveReplicationReport::build(parameters, *commitments, {},
-                                                 nullptr);
     return std::string("{\"measured\":false,\"report\":") +
            report.serializeJson() + "}";
   } catch (const std::exception &error) {
