@@ -158,6 +158,10 @@ node and live settlement are outside this store.
 The [committed tables](../../src/protection/ProtectionLedgerTables.hpp),
 [gate](../../src/protection/ProtectionEvidenceGate.cpp) and
 [store](../../src/protection/ProtectionStore.cpp) serve the isolated
-successor's tests. Transport to ordinary devices remains in 5.11, real
+successor's tests. Since 3.22 the row codec and the page and manifest
+engine are [shared](../../src/ledger/PagedLedger.cpp) with the
+[funding store](funding-persistence.md), which commits these tables
+together with the funding books. The bytes and decisions of this store are
+unchanged. Transport to ordinary devices remains in 5.11, real
 service proofs in 6.4, settlement and issuance in 6.11–6.14, migration in
 7.1 and qualification in 9A–10.

@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 VECTORS = ROOT / "docs" / "spec" / "funding-evidence-vectors.json"
 MAGIC, VERSION = b"NODO", 0x5101
 NAMES = ["", "TERMS", "OPERATOR", "MANIFEST", "GENESIS", "CLOCK", "COVERAGE", "RELEASE",
-         "RESERVATION", "DEBIT"]
-CAP = [0, 512, 512, 65536, 65536, 512, 512, 512, 512, 8192]
+         "RESERVATION", "DEBIT", "SLASH"]
+CAP = [0, 512, 512, 65536, 65536, 512, 512, 512, 512, 8192, 512]
 CODES = ["ACCEPTED", "DUPLICATE", "MALFORMED", "WRONG_NETWORK", "SUBSTITUTED", "UNPINNED",
          "BAD_SIGNATURE", "UNBOUND", "UNAPPROVED", "TEST_KEY", "ALIASED", "UNKNOWN_REFERENCE",
          "PREMATURE", "REPLAYED", "CONFLICT", "INCONSISTENT"]
@@ -223,7 +223,7 @@ def header(data, expected=None):
     check(len(data) >= 8 and data[:4] == MAGIC, "magic")
     check(int.from_bytes(data[4:6], "big") == VERSION, "version")
     kind = int.from_bytes(data[6:8], "big")
-    check(1 <= kind <= 9, "kind")
+    check(1 <= kind <= 10, "kind")
     check(expected is None or kind == expected, "unexpected kind")
     check(len(data) <= CAP[kind], "cap")
     return kind
@@ -341,6 +341,10 @@ def decode(data, expected=None):
         check(sum(v for _, v in r.sources) == r.payment, "source sum")
         check(r.lot == H("FUND/PAYMENT-LOT", r.genesis + r.credit + be(r.category, 1)
                          + be(r.height, 8)), "payment lot")
+    elif kind == 10:
+        r.height, r.lot, r.amount, r.evidence = c.uint(8), c.hash(), c.amount(), c.hash()
+        c.end()
+        check(r.height >= 1 and r.amount >= 1, "height and amount")
     return r
 
 
@@ -454,9 +458,10 @@ class Books:
                         self.founding[lot_id].amount:
                     raise SystemExit("checkpoint lot state")
                 self.lots[lot_id] = list(state)
+        self.supply = 24 * 10 ** 14 - sum(state[1] for state in self.lots.values())
         self.paid = self.clock.paid
         self.tests, self.coverage, self.since = {}, {}, 0
-        self.accepted, self.debited = set(), set()
+        self.accepted, self.debited, self.slashed = set(), set(), set()
         self.reservations, self.intervals = {}, []
         self.transcript = H("FUND/TRANSCRIPT")
 
@@ -582,11 +587,28 @@ class Books:
         if r.remaining != reserve or any(amount > self.reservations[a][1]
                                          for a, amount in r.sources):
             return "INCONSISTENT"
+        if self.supply + r.mint > AMOUNT:
+            return "INCONSISTENT"
+        self.supply += r.mint
         if r.category < 3:
             self.reserves[r.category - 1] -= r.reserve_debit
         for authorization, amount in r.sources:
             self.reservations[authorization][1] -= amount
         self.debited.add(r.credit)
+        return "ACCEPTED"
+
+    def kind_slash(self, r):
+        lot = self.founding.get(r.lot)
+        if lot is None:
+            return "UNKNOWN_REFERENCE"
+        if r.evidence in self.slashed:
+            return "REPLAYED"
+        state = self.lots[r.lot]
+        if state[0] + state[1] + r.amount > lot.amount:
+            return "INCONSISTENT"
+        state[1] += r.amount
+        self.supply -= r.amount
+        self.slashed.add(r.evidence)
         return "ACCEPTED"
 
 

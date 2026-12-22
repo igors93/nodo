@@ -41,7 +41,8 @@ enum class Kind : std::uint16_t {
   COVERAGE = 6,
   RELEASE = 7,
   RESERVATION = 8,
-  DEBIT = 9
+  DEBIT = 9,
+  SLASH = 10
 };
 
 // The 1.19 reference profile in raw units and seconds.
@@ -223,8 +224,19 @@ struct Debit {
   bool operator==(const Debit &) const = default;
 };
 
+// A verified penalty against a founding stake lot (roadmap 3.22). It burns
+// restricted principal once; the evidence ID is consumed.
+struct Slash {
+  PostGenesis post;
+  std::uint64_t height = 0;
+  Bytes32 lot;
+  std::uint64_t amount = 0;
+  Bytes32 evidence;
+  bool operator==(const Slash &) const = default;
+};
+
 using Record = std::variant<Terms, Operator, Manifest, Genesis, Clock, Coverage, Release,
-                            Reservation, Debit>;
+                            Reservation, Debit, Slash>;
 
 Kind kindOf(const Record &record);
 

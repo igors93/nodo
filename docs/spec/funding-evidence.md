@@ -14,8 +14,9 @@ The creator receives no administrative key, validator slot, allowance or
 recovery path: its key signs the approved manifest once and derives the
 fixed beneficiary of the locked grant. [Fixed-function V1](protocol-v1.md),
 the development runtime and the protection profiles keep their bytes and
-registries and reject this prefix. Persistence of the books belongs to 3.22
-and settlement to 6.12–6.14.
+registries and reject this prefix. [Roadmap 3.22](funding-persistence.md)
+persists the books and adds the SLASH record. Settlement belongs to
+6.12–6.14.
 
 ## Framing and identities
 
@@ -42,6 +43,7 @@ decoded record re-encodes to the same bytes.
 | 7 | `RELEASE` | 512 | None |
 | 8 | `RESERVATION` | 512 | None |
 | 9 | `DEBIT` | 8192 | None |
+| 10 | `SLASH` | 512 | None (3.22) |
 
 Records before genesis carry `pre = chain_id:str, genesis_time:i64,
 rule_hash:hash`. Records after genesis carry `post = chain_id:str,
@@ -162,6 +164,8 @@ entitlement: any GENESIS presented to the books is a `CONFLICT`.
 | RESERVATION | `category:u8, height:u64, year:u32, first:u32, last:u32, amount:u64, authorization:hash` | Category 1 protection, 2 validator or 3 treasury, positive height, year at least 1, `first < last <= 31536000`, whole minutes for protection and at most 5 seconds otherwise, `amount = window(C, first, last)` and `authorization = H("FUND/AUTHORIZATION", str(chain_id) || genesis_hash || rule_hash || u8(category) || u32(year) || u32(first) || u32(last))` |
 | DEBIT | `category:u8, credit:hash, height:u64, payment:u64, remaining:u64, reserve_debit:u64, mint:u64, sources:list<source>, lot:hash` | Payment and remaining at most `2^63-1`, `reserve_debit = min(payment, remaining)`, `mint = payment - reserve_debit`, zero remaining for treasury, 1–100 sources with unique authorizations and positive amounts summing to the payment, `lot = H("FUND/PAYMENT-LOT", genesis_hash || credit || u8(category) || u64(height))` |
 
+| SLASH | `height:u64, lot:hash, amount:u64, evidence:hash` | Positive height and amount, amount at most `2^63-1`, nonzero lot and evidence |
+
 `source = authorization:hash, amount:u64` is a length-delimited element.
 A protection debit names reservation authorizations, at most 100 because
 one raw unit can span 100 sources. A validator credit consumes the duties
@@ -225,12 +229,24 @@ accepted or refused without effect.
    source that is not a protection reservation or an aggregate of the
    debit's category, `INCONSISTENT` unless `remaining` is the current
    reserve of the category, zero for treasury, and every source amount
-   fits what its source has left. Acceptance lowers the reserve by
-   `reserve_debit` and each source by its amount.
+   fits what its source has left, and unless the mint keeps live supply
+   at most `2^63-1`. Acceptance lowers the reserve by `reserve_debit` and
+   each source by its amount.
+8. **SLASH** (3.22): `UNKNOWN_REFERENCE` unless the lot is a founding
+   stake lot, `REPLAYED` when its evidence already slashed, and
+   `INCONSISTENT` unless the amount fits the restricted remainder
+   `p - s - w`. Acceptance adds the amount to `s` and burns it once. A
+   slash never raises a withdrawal limit.
+
+Records carried at a block height ([3.22](funding-persistence.md#height-binding-and-rule-schedule))
+are checked against the rule hash in force at that height, and after
+`DUPLICATE` a record whose own height differs from the carrying height
+is `INCONSISTENT`.
 
 An accepted record changes the books and nothing else. No record can
 redirect the grant, change its schedule, release a reserve to an owner,
-give the creator a vote or mint without a debit. The decision transcript
+give the creator a vote, mint without a debit or burn without slashing
+evidence. The decision transcript
 starts at `H("FUND/TRANSCRIPT", "")` and folds `T = H("FUND/TRANSCRIPT",
 T || u8(code) || id)` for every record, with the record ID, or
 `H("FUND/REJECTED", bytes)` for a malformed one. The codes are numbered
@@ -263,6 +279,7 @@ count, so a 64-byte chain ID and 100 sources give the maxima:
 | RELEASE | 293 | 512 |
 | RESERVATION | 201 | 512 |
 | DEBIT | 4,649 | 8,192 |
+| SLASH | 220 | 512 |
 
 A finalized block carries at most these mandatory funding records:
 
@@ -284,7 +301,8 @@ adds 614,400 units for 12,153,150 of 16,777,216. The body alone would need
 `936482 + 309078 = 1245560` of 1,048,576 bytes, so funding records are
 execution receipts or [separate authenticated pages](genesis-funding.md#membership-and-amounts),
 never body items. Bootstrap withdrawals are user transactions within the
-ordinary transaction reserve. Records signed before genesis appear only in
+ordinary transaction reserve. A SLASH follows verified slashing evidence
+and shares that evidence's own block limit; it is not a mandatory payout. Records signed before genesis appear only in
 the genesis document. Activation must repeat this check against the
 selected limits, and a larger record needs a new record version.
 
@@ -293,6 +311,6 @@ selected limits, and a larger record needs a new record version.
 The [C++ codec](../../src/funding/FundingEvidenceCodec.cpp) and
 [verifier](../../src/funding/FundingVerifier.cpp) implement this profile
 for tests only. No node service, peer message or block producer reads
-them. The opaque control review, real operator independence, persistence,
-settlement and release tests remain in 3.22, 6.12–6.14, 7.9, 8.9 and
-9C–10.
+them. The books are [committed tables](funding-persistence.md) since 3.22.
+The opaque control review, real operator independence, settlement and
+release tests remain in 6.12–6.14, 7.9, 8.9 and 9C–10.

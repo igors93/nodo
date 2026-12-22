@@ -536,7 +536,13 @@ the same arrangement. Append `.exe` on Windows.
 python -B scripts/verify_funding_evidence_vectors.py
 python -B scripts/verify_funding_evidence_vectors.py --probe build/cmake/nodo_funding_probe
 python scripts/generate_funding_evidence_vectors.py --check
+python scripts/generate_funding_persistence_vectors.py --check
 ```
+
+`funding_FundingStoreTests` replays the [persistence fixture](../spec/funding-persistence-vectors.md)
+through the [isolated store](../spec/funding-persistence.md), including
+injected interruptions and forged books. It takes about 20 seconds on
+Windows.
 
 ## Protection evidence vectors
 

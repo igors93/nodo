@@ -41,8 +41,9 @@ and continuity. This adds no pruning authority.
 selects a 24,000,000 NODO genesis cap, two protocol-controlled reserves,
 a staged creator grant and a declining annual ceiling. Item 1.19 fixes
 the [reference profile](spec/genesis-funding.md). Item 2.15 implements
-the [genesis and funding evidence](spec/funding-evidence.md). Items 3.22,
-6.12–6.14, 7.9 and 8.9 are open. Rehearse single-author assembly
+the [genesis and funding evidence](spec/funding-evidence.md). Item 3.22
+persists the [books](spec/funding-persistence.md). Items 6.12–6.14, 7.9
+and 8.9 are open. Rehearse single-author assembly
 in 9C.4 and require independent verification before Phase 10. No amount
 or release date constitutes a live payment or commercial authorization.
 
@@ -1718,7 +1719,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   remains in 5.11, real service proofs in 6.4, settlement and issuance in
   6.11–6.14 and migration in 7.1.
 
-- [ ] **3.22 · Critical · Persist restricted principal and annual obligations.**
+- [x] **3.22 · Critical · Persist restricted principal and annual obligations.**
   Commit the original allocation, remaining reserves, founding principal,
   creator lock, clock and paid installment index, stake snapshots, window
   limits, pending source obligations, fractional carry and consumed IDs.
@@ -1727,6 +1728,57 @@ phase gate. Each unresolved contradiction below blocks that gate.
   boundaries. Compare restart, batch import, authenticated checkpoints,
   pruning, upgrade and full replay. Reject missing locks and forged progress
   before signing. Depends on 2.15 and 3.21.
+
+  *Completed.* The [specification](spec/funding-persistence.md) moves the
+  2.15 books into 13 committed tables under one ledger root, covering
+  every category above. They hold the 51 original lots and one lock per
+  reserve, the creator grant and each founding stake. They hold the clock
+  with one row per paid installment, and the frozen weights and set roots
+  of every coverage test. They hold window totals per service year below
+  the annual ceilings, with an interval segment tree that keeps
+  reservations disjoint across rule versions. Each reservation and
+  aggregate keeps its reserved and consumed amounts, and accepted IDs,
+  debited credits and burned evidence are consumed once. Fractional carry
+  stays in the 3.21 table of the same store. Every 2.15 decision is
+  unchanged. A new `SLASH` record burns founding principal once, and
+  releases, debits and slashes create receipts and non-spendable lots.
+  Live supply is kept as `G + minted - burned`, split into restricted and
+  liquid principal. A record carried at a height uses that height's rule
+  hash and must name that height.
+
+  The [funding store](../src/funding/FundingStore.cpp) publishes the books
+  and the 3.21 protection tables under one manifest, through the paged
+  engine now [shared](../src/ledger/PagedLedger.cpp) with the 3.21 store,
+  whose bytes are unchanged. Credits, burns, receipts, carry and supply
+  therefore appear together. Before every publication it rejects
+  missing locks, forged clock or installment progress, an altered
+  allocation and unconserved supply. Opening and restoring also reconcile
+  every receipt and stake snapshot. A checkpoint restores only under an
+  independently obtained root. Payments stay disabled, and no node path
+  opens the store.
+
+  The [fixture](spec/funding-persistence-vectors.md) is checked against
+  the independent 2.15 checker. Its from-genesis part shares 1,700
+  heights with the 3.21 fixture, including its credit heights. Its
+  lock-end part continues a checkpoint across the year 4 to 5 boundary,
+  the depletion of both reserves, a rule upgrade, the first installment
+  of 16,438,356,164 raw units and a failed test. The
+  [store tests](../tests/funding/FundingStoreTests.cpp) compare full
+  replay, the plain books, restarts at every target, batch import with a
+  compaction and authenticated checkpoints. They also compare an upgrade
+  learned before its activation, and two runs byte for byte. They interrupt
+  34 storage boundaries at a credit height, the protection depletion, the
+  year boundary with validator depletion, the grant and a compaction, and
+  23 recoveries. Eleven forgeries are refused for their own reason,
+  before publication or on restore. The largest height wrote 934 rows,
+  most of them protection rows. On Windows Release with GCC 16.2, 436 of
+  437 executed tests passed under `ctest -j6`.
+  `node_DaemonRpcProgressTests` failed under that load and passed alone.
+  The nine pre-existing 300-second timeouts were excluded. Hosted CI has
+  not run this change.
+
+  Settlement and issuance remain in 6.12–6.14, migration in 7.1 and
+  qualification in 9A–10.
 
 **Exit gate:**
 - A benchmark with 1M blocks and 1M accounts shows flat commit time and memory as the chain grows.

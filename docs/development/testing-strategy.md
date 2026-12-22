@@ -130,10 +130,20 @@ Keep the checker independent of the node and any future vector generator.
 Roadmap 2.15 adds [funding evidence vectors](../spec/funding-evidence-vectors.md)
 with the same three-way design: a signing writer, an independent
 standard-library checker with its own Ed25519 verifier and the C++ tests
-must agree on 36 genesis cases, 67 codec cases, 92 book decisions and the
+must agree on 36 genesis cases, 74 codec cases, 97 book decisions and the
 largest encodings. A probe compares both decoders and record IDs on
-2,002 mutated inputs, and the `funding_evidence` fuzz target replays its
+2,177 mutated inputs, and the `funding_evidence` fuzz target replays its
 corpus under CTest.
+
+Roadmap 3.22 adds the [funding persistence fixture](../spec/funding-persistence-vectors.md).
+Its writer checks every decision and total against the independent 2.15
+checker before writing. The [store tests](../../tests/funding/FundingStoreTests.cpp)
+compare full replay, restarts at every boundary, batch import with a
+compaction, authenticated checkpoints, an upgrade learned before its
+activation and two runs byte for byte. They interrupt every storage
+boundary at a credit height, the depletion of the protection reserve,
+the year boundary and the first creator installment, and refuse forged
+books before publication.
 
 Roadmap 2.14 adds [successor evidence vectors](../spec/protection-evidence-vectors.md).
 A hand-written writer states each decision. An independent

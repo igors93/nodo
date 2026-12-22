@@ -1,6 +1,7 @@
 #ifndef NODO_PROTECTION_PROTECTION_STORE_HPP
 #define NODO_PROTECTION_PROTECTION_STORE_HPP
 
+#include "ledger/LedgerStore.hpp"
 #include "protection/ProtectionEvidenceGate.hpp"
 
 #include <cstdint>
@@ -30,21 +31,8 @@ namespace nodo::protection {
 
 // An uncertain or damaged publication. Like the 3.6 barrier, nothing more
 // is applied or published until the store reopens from a complete version.
-class StoreBlocked : public std::runtime_error {
-public:
-  using std::runtime_error::runtime_error;
-};
-
-struct StoreStats {
-  std::uint64_t publications = 0;
-  std::uint64_t lastAppendedBytes = 0;
-  std::uint64_t maxAppendedBytes = 0;
-  std::uint64_t lastDirtyRows = 0;
-  std::uint64_t maxDirtyRows = 0;
-  std::uint64_t maxDirtyHeight = 0;
-  std::uint64_t generation = 0;
-  std::uint64_t pageBytes = 0;
-};
+using StoreBlocked = ::nodo::ledger::StoreBlocked;
+using StoreStats = ::nodo::ledger::StoreStats;
 
 class ProtectionStore {
 public:

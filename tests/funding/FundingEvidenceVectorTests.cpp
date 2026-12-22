@@ -131,7 +131,7 @@ void testCodecVectors(const Json &all) {
       require(refused([&] { (void)Codec::decode(bytes); }), name + " must be refused");
     }
   }
-  require(valid == 9, "one valid vector per kind");
+  require(valid == 10, "one valid vector per kind");
 }
 
 // The C++ encoder rebuilds the published terms, operator records and

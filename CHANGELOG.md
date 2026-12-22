@@ -4,6 +4,35 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Persistent restricted principal and funding obligations (roadmap 3.22)
+
+- The 2.15 funding books now live in committed DomainTree tables. These
+  hold the original allocation, the remaining reserves, founding
+  principal and creator lock, and the clock with its paid installment
+  index. They also hold the stake snapshots of every coverage test, window
+  limits per service year, pending source obligations and consumed IDs.
+  Every 2.15 decision is unchanged. See
+  [the specification](docs/spec/funding-persistence.md).
+- Added the `SLASH` funding record (kind 10). It burns founding
+  principal once per piece of evidence and never raises a withdrawal
+  limit. Debits, releases and slashes create receipts and non-spendable
+  lots, and the books keep live supply as `G + minted - burned`, split
+  into restricted and liquid principal.
+- Records carried at a block height use the rule hash in force at that
+  height and must name that height. Rule activations below the store's
+  height cannot change, and an upgrade keeps every reserved
+  authorization and allocates nothing.
+- One isolated store publishes the funding books and the 3.21 protection
+  state under one manifest. Credits, burns, receipts, carry and supply
+  therefore appear together. Missing locks, forged clock or installment
+  progress, unconserved supply and forged checkpoints block it before
+  publication. The page engine is now shared with the 3.21 store, whose
+  bytes are unchanged.
+- Added a [fixture](docs/spec/funding-persistence-vectors.md) from the
+  genesis and across the end of the lock, checked by the independent 2.15
+  checker. Tests cover replay paths, upgrades, interruptions at the
+  grant, reserve depletion and year boundaries, and forgeries.
+
 ### Persistent protection and settlement state (roadmap 3.21)
 
 - The 2.14 admission state now lives in committed DomainTree tables with a

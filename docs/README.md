@@ -81,6 +81,8 @@ Start here if you are new to the project:
 - [Normative funding vectors and worked decisions](spec/genesis-funding-vectors.md)
 - [Genesis and funding evidence codecs and verification](spec/funding-evidence.md)
 - [Funding evidence vectors and independent checks](spec/funding-evidence-vectors.md)
+- [Persistent restricted principal and funding obligations](spec/funding-persistence.md)
+- [Funding persistence fixture](spec/funding-persistence-vectors.md)
 - [Native payments, merchant settlement and exchange](spec/adr-0021-everyday-payments.md)
 - [Privacy by default and public verification](spec/adr-0022-privacy.md)
 - [Hybrid archival, unresolved work and selective suspension](spec/adr-0023-hybrid-archival.md)

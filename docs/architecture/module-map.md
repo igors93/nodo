@@ -11,7 +11,8 @@ entry gives a repository path. The executable starts in `apps/cli/`.
 | `consensus` | Votes, vote pool, quorum certificates, proposer selection, finalization records, evidence, penalty ledger, recovery store, V1 genesis derivation, deterministic execution and reference models. |
 | `crypto` | Hashes, addresses, secure memory, key files, signer interfaces, signature providers and policy. |
 | `economics` | Monetary policy, emission, score and reward calculations, governance and treasury evidence types, audits and policy validators. |
-| `funding` | Reference verification of successor genesis, release conditions, reserve accounting and debit evidence. Payments remain disabled. |
+| `funding` | Reference verification of successor genesis, release conditions, reserve accounting, debit and slash evidence, and the isolated store of restricted principal and funding obligations. Payments remain disabled. |
+| `ledger` | Committed rows, append-only pages and A/B manifests shared by the isolated successor protection and funding stores. |
 | `mempool` | In-memory pending transactions, fee ranking and replacement rules. |
 | `node` | Runtime, admission, daemon, data directory, block pipeline, persistent stores, replay, sync, RPC, governance execution, stake lifecycle, reward settlement and slashing transitions. |
 | `node/consensus` | Runtime-dependent production, proposal, voting, finalization phases and `ConsensusEventLoop`. These classes use the `nodo::consensus` namespace. |

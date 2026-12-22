@@ -2,8 +2,8 @@
 
 Use the [codec and verification rules](funding-evidence.md). The
 [vector file](funding-evidence-vectors.json) holds a synthetic genesis
-with 24 operators, 36 genesis cases, 67 codec cases and three books with
-92 decisions stated by hand, plus the largest encoding of each kind. Three implementations must agree on every
+with 24 operators, 36 genesis cases, 74 codec cases and three books with
+97 decisions stated by hand, plus the largest encoding of each kind. Three implementations must agree on every
 byte and decision:
 
 - The [writer](../../scripts/generate_funding_evidence_vectors.py)
@@ -30,7 +30,7 @@ python -B scripts/verify_funding_evidence_vectors.py --probe build/cmake/nodo_fu
 With `--probe` the checker sends every codec record, three genesis
 records and the first six steps of each book, with deterministic
 mutations, to the [C++ probe](../../fuzz/FundingProbe.cpp). Both decoders
-must agree on decoding and on the record ID for all 2,002 cases, 168 of
+must agree on decoding and on the record ID for all 2,177 cases, 213 of
 which decode. Lot IDs, authorizations and checked totals are derived, so
 most blind mutations are refused.
 
@@ -44,7 +44,7 @@ payment.
 | --- | ---: | --- |
 | `pins` | 1 | Chain, genesis time, rule hash, approved manifest digest, creator key, the control review and four published test keys |
 | `genesis` | 36 | The approved genesis and 35 refusals, each with any pins it overrides |
-| `codec` | 67 | Nine valid records, one per kind, with their IDs, then 58 refusals: truncation and a trailing byte for each, other prefixes and kinds, zero hashes, chain IDs, shared keys, derived days, totals, flags, epochs, lots, windows, reservation granularity, authorizations, sources and checked sums |
+| `codec` | 74 | Ten valid records, one per kind, with their IDs, then 64 refusals: truncation and a trailing byte for each, other prefixes and kinds, zero hashes, chain IDs, shared keys, derived days, totals, flags, epochs, lots, windows, reservation granularity, authorizations, sources, checked sums and slash amounts, heights and evidence |
 | `encoders` | 1 | The terms and the 24 operator records as fields, with the terms and manifest bytes they must encode to |
 | `capacity` | 1 | The largest record of each kind, with a 64-byte chain ID and 100 sources, and the [per-block load](funding-evidence.md#encoded-lengths-and-capacity) beside 1.18 and 1.21 |
 | `books` | 3 | Context, ordered records with expected decisions and the final transcript |
@@ -75,12 +75,13 @@ principal, slashes and last sequence.
 | Book | Steps | Accepted | Decisions exercised |
 | --- | ---: | ---: | --- |
 | `from-genesis` | 14 | 2 | A clock after genesis, its duplicate, a clock at the same height, a wrong header time, a withdrawal on day zero, a release without a test, a coverage away from a day boundary, a second genesis, terms and an operator record after genesis, another genesis ID and rule hash and a truncated record |
-| `vesting-and-withdrawals` | 46 | 14 | From a checkpoint at the end of the four-year lock: a skipped boundary, wrong installment, root and weight, a second test, substituted beneficiary and source, one raw unit too much, a skipped installment, a missing paid installment, a settled day, bootstrap withdrawals at the day-one limit of 683,561,643, a slashed lot capped at 100 raw units, sequence replays, a test failed by one raw unit of frozen weight, two consumed days, one later difference of 16,438,356,164 raw units, a replayed installment, a rebuilt genesis and another chain |
+| `vesting-and-withdrawals` | 51 | 15 | From a checkpoint at the end of the four-year lock: a skipped boundary, wrong installment, root and weight, a second test, substituted beneficiary and source, one raw unit too much, a skipped installment, a missing paid installment, a settled day, bootstrap withdrawals at the day-one limit of 683,561,643, a slashed lot capped at 100 raw units, a slash of the grant, of a lot with nothing restricted, beyond the remainder and with consumed evidence, sequence replays, a test failed by one raw unit of frozen weight, two consumed days, one later difference of 16,438,356,164 raw units, a replayed installment, a rebuilt genesis and another chain |
 | `reservations-and-debits` | 32 | 13 | Protection minutes of 68,493,150 and 68,493,151 raw units, overlapping and containing intervals, the same offsets in year 2, two treasury transitions aggregating 2,283,105 and validator duties aggregating 9,132,420 in epoch 0 and 4,566,210 in epoch 1. A debit of 10 against a reserve of 7 mints 3. Unknown and wrong-category sources, a reservation named where an aggregate is required, an epoch without duties, stale reserves, exhausted sources, a replayed credit and over-consumption |
 
-Codes per book step: 29 ACCEPTED, 24 INCONSISTENT, 10 UNKNOWN_REFERENCE,
-8 CONFLICT, 6 PREMATURE, 4 DUPLICATE, 4 REPLAYED, 3 SUBSTITUTED, 3
-WRONG_NETWORK and 1 MALFORMED.
+Codes per book step: 30 ACCEPTED, 26 INCONSISTENT, 11 UNKNOWN_REFERENCE,
+8 CONFLICT, 6 PREMATURE, 5 REPLAYED, 4 DUPLICATE, 3 SUBSTITUTED, 3
+WRONG_NETWORK and 1 MALFORMED. The SLASH kind and its cases were added by
+[roadmap 3.22](funding-persistence.md), which persists these books.
 
 ## Other checks and fuzzing
 

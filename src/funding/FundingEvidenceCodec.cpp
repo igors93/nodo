@@ -13,11 +13,12 @@ using U128 = unsigned __int128;
 
 constexpr std::uint64_t kAmountMax = static_cast<std::uint64_t>(
     std::numeric_limits<std::int64_t>::max());
-constexpr std::array<std::size_t, 10> kCaps = {0,   512, 512, 65536, 65536,
-                                               512, 512, 512, 512,   8192};
-constexpr std::array<std::string_view, 10> kNames = {
-    "",      "TERMS",    "OPERATOR", "MANIFEST",    "GENESIS",
-    "CLOCK", "COVERAGE", "RELEASE",  "RESERVATION", "DEBIT"};
+constexpr std::size_t kLastKind = 10;
+constexpr std::array<std::size_t, kLastKind + 1> kCaps = {0,   512, 512, 65536, 65536, 512,
+                                                          512, 512, 512, 8192,  512};
+constexpr std::array<std::string_view, kLastKind + 1> kNames = {
+    "",      "TERMS",    "OPERATOR", "MANIFEST",    "GENESIS", "CLOCK",
+    "COVERAGE", "RELEASE", "RESERVATION", "DEBIT", "SLASH"};
 constexpr std::array<std::string_view, 3> kSigningDomains = {
     "FUND/SIGN/OPERATOR/OWNER", "FUND/SIGN/OPERATOR/POSSESSION", "FUND/SIGN/GENESIS/CREATOR"};
 constexpr std::size_t kMaxSources = 100;
@@ -344,6 +345,14 @@ template <typename IO> void schema(IO &io, Debit &r) {
   io.hash(r.lot);
 }
 
+template <typename IO> void schema(IO &io, Slash &r) {
+  schema(io, r.post);
+  io.u64(r.height);
+  io.hash(r.lot);
+  amount(io, r.amount);
+  io.hash(r.evidence);
+}
+
 // --- intrinsic checks ---------------------------------------------------------------
 
 void validate(const Terms &t) {
@@ -453,6 +462,10 @@ void validate(const Debit &d) {
           "payment lot");
 }
 
+void validate(const Slash &s) {
+  require(s.height >= 1 && s.amount >= 1, "height and amount");
+}
+
 template <typename IO> void frame(IO &io, Record &record) {
   std::visit([&](auto &body) { schema(io, body); }, record);
 }
@@ -479,13 +492,13 @@ Kind kindOf(const Record &record) { return static_cast<Kind>(record.index() + 1)
 
 std::size_t FundingEvidenceCodec::maxBytes(Kind kind) {
   const auto index = static_cast<std::size_t>(kind);
-  require(index >= 1 && index <= 9, "kind");
+  require(index >= 1 && index <= kLastKind, "kind");
   return kCaps[index];
 }
 
 std::string_view FundingEvidenceCodec::name(Kind kind) {
   const auto index = static_cast<std::size_t>(kind);
-  require(index >= 1 && index <= 9, "kind");
+  require(index >= 1 && index <= kLastKind, "kind");
   return kNames[index];
 }
 
@@ -494,7 +507,7 @@ Decoded FundingEvidenceCodec::decode(std::span<const std::uint8_t> bytes) {
   require(bytes[0] == 'N' && bytes[1] == 'O' && bytes[2] == 'D' && bytes[3] == 'O', "magic");
   require(((bytes[4] << 8) | bytes[5]) == kFundingVersion, "version");
   const auto index = static_cast<std::size_t>((bytes[6] << 8) | bytes[7]);
-  require(index >= 1 && index <= 9, "kind");
+  require(index >= 1 && index <= kLastKind, "kind");
   require(bytes.size() <= kCaps[index], "cap");
   Record record;
   switch (index) {
@@ -506,7 +519,8 @@ Decoded FundingEvidenceCodec::decode(std::span<const std::uint8_t> bytes) {
   case 6: record = Coverage{}; break;
   case 7: record = Release{}; break;
   case 8: record = Reservation{}; break;
-  default: record = Debit{}; break;
+  case 9: record = Debit{}; break;
+  default: record = Slash{}; break;
   }
   Reader reader(bytes.subspan(8));
   frame(reader, record);

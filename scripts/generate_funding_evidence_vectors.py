@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs/spec/funding-evidence-vectors.json"
 VERSION = 0x5101
 NAMES = {1: "TERMS", 2: "OPERATOR", 3: "MANIFEST", 4: "GENESIS", 5: "CLOCK",
-         6: "COVERAGE", 7: "RELEASE", 8: "RESERVATION", 9: "DEBIT"}
+         6: "COVERAGE", 7: "RELEASE", 8: "RESERVATION", 9: "DEBIT", 10: "SLASH"}
 CODES = ["ACCEPTED", "DUPLICATE", "MALFORMED", "WRONG_NETWORK", "SUBSTITUTED", "UNPINNED",
          "BAD_SIGNATURE", "UNBOUND", "UNAPPROVED", "TEST_KEY", "ALIASED", "UNKNOWN_REFERENCE",
          "PREMATURE", "REPLAYED", "CONFLICT", "INCONSISTENT"]
@@ -435,6 +435,10 @@ def debit(g, net, category, credit, height, payment, remaining, sources, *, debi
             + struct_list([a + u64(v) for a, v in sources]) + lot_id)
 
 
+def slash(g, net, height, lot, amount, evidence):
+    return prefix(10) + post(g, net) + u64(height) + lot + u64(amount) + evidence
+
+
 class Books:
     def __init__(self, name, description, context):
         self.name, self.description, self.context, self.steps = name, description, context, []
@@ -563,6 +567,16 @@ def books_cases(base, base_genesis, pins):
     books.add(release(g, net, 2, b1 + 4, stake1, 1, 101, owner1, record_id(c1)), "INCONSISTENT",
               "slashes leave 100 raw units")
     books.add(release(g, net, 2, b1 + 4, stake1, 1, 100, owner1, record_id(c1)))
+    evidence0 = label("slash-evidence-0")
+    books.add(slash(g, net, b1 + 5, stake1, 1, evidence0), "INCONSISTENT",
+              "slashes and withdrawals leave nothing restricted")
+    books.add(slash(g, net, b1 + 5, creator_lot, 1, evidence0), "UNKNOWN_REFERENCE",
+              "the grant is not a founding stake")
+    books.add(slash(g, net, b1 + 5, stake0, 4_990_000_000_000 - 683_561_643 + 1, evidence0),
+              "INCONSISTENT", "one raw unit beyond the restricted remainder")
+    books.add(slash(g, net, b1 + 5, stake0, 1_000_000_000, evidence0))
+    books.add(slash(g, net, b1 + 6, stake0, 1, evidence0), "REPLAYED",
+              "the evidence burns once")
     cov2 = books.add(coverage(g, net, b2, 2, *wr(b2)))
     books.add(release(g, net, 1, b2, creator_lot, 2, limit(grant, 2) - limit(grant, 1),
                       creator_account, record_id(cov2)), "PREMATURE",
@@ -663,7 +677,7 @@ def codec_vectors(base, base_genesis, books):
             data = bytes.fromhex(step["hex"])
             if step["expect"] == "ACCEPTED":
                 valid.setdefault(int.from_bytes(data[6:8], "big"), data)
-    assert sorted(valid) == list(range(1, 10))
+    assert sorted(valid) == list(range(1, 11))
     vectors = [{"name": NAMES[k].lower(), "hex": v.hex(), "valid": True, "id": record_id(v).hex()}
                for k, v in sorted(valid.items())]
     bad = []
@@ -676,7 +690,7 @@ def codec_vectors(base, base_genesis, books):
         add(NAMES[k].lower() + "-trailing", v + b"\0", "trailing byte")
     add("protection-prefix", b"NODO" + u16(0x5001) + terms_bytes[6:], "protection profile 1")
     add("v1-prefix", b"NODO" + u16(1) + terms_bytes[6:], "V1")
-    add("unknown-kind", terms_bytes[:6] + u16(10) + terms_bytes[8:], "kind 10")
+    add("unknown-kind", terms_bytes[:6] + u16(11) + terms_bytes[8:], "kind 11")
     g = record_id(base_genesis)
     net = base.net
     add("terms-test-zero-review", terms(net, base.creator.public, bytes(32)), "zero review root")
@@ -744,6 +758,11 @@ def codec_vectors(base, base_genesis, books):
         "released total not derived from the paid count")
     add("clock-time", clock(g, net, 1, 0, time=0), "time not positive")
     add("kind-zero", terms_bytes[:6] + u16(0) + terms_bytes[8:], "kind 0")
+    add("slash-zero-amount", slash(g, net, 5, label("lot"), 0, label("e")), "zero amount")
+    add("slash-height-zero", slash(g, net, 0, label("lot"), 5, label("e")), "height zero")
+    add("slash-zero-evidence", slash(g, net, 5, label("lot"), 5, bytes(32)), "zero evidence")
+    add("slash-overflow", slash(g, net, 5, label("lot"), 2 ** 63, label("e")),
+        "amount above 2^63-1")
     add("terms-chain-uppercase", terms(Network(chain="Nodo"), base.creator.public,
                                        label("review")), "chain ID outside a-z, 0-9, - and _")
     add("genesis-bad-manifest", prefix(4) + blob(manifest_bytes[:-1])
@@ -769,6 +788,7 @@ def capacity(g):
         "RESERVATION": reservation(g, net, 1, 1, 1, 0, 60)[0],
         "DEBIT": debit(g, net, 1, label("c"), 5, 100, 70,
                        [(label(f"s{i}"), 1) for i in range(100)]),
+        "SLASH": slash(g, net, 25_246_080, label("lot"), 1, label("e")),
     }
     rows = [["CLOCK", "CLOCK", 1], ["COVERAGE", "COVERAGE", 1],
             ["creator installment", "RELEASE", 1], ["protection debit", "DEBIT", 64],

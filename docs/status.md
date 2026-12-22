@@ -17,8 +17,10 @@ successor allocation and annual limits for qualification. The
 eligibility, releases, stake coverage and funding limits. Test-only
 [funding evidence codecs](spec/funding-evidence.md) authenticate the
 genesis author, operators and funding sources against independent
-[vectors](spec/funding-evidence-vectors.md). Persistence, reserves and
-settlement remain open. No development command creates a commercial grant.
+[vectors](spec/funding-evidence-vectors.md). An
+[isolated store](spec/funding-persistence.md) persists the books, receipts
+and supply atomically with the protection state. Settlement remains open.
+No development command creates a commercial grant.
 
 ## Status matrix
 
