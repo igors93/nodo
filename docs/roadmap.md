@@ -27,6 +27,13 @@ cover migration and the client. Repeat qualification in 9A–10. Preserve
 completed V1 work and historical replay. No V1 wire or reward change is
 implicit in these additions.
 
+**Hybrid archival.** [ADR 0023](spec/adr-0023-hybrid-archival.md)
+pairs continuous bonded custody with temporary assistance under the
+same protection budget. Item 1.21 reviews unresolved needs, verification
+duties, selective pauses and the [protocol archive](spec/protocol-archive.md).
+Items 5.9, 6.9, 7.1, 7.10 and 8.5 must demonstrate independent recovery
+and continuity. This adds no pruning authority.
+
 **Genesis and funding.** [ADR 0020](spec/adr-0020-genesis-and-monetary-policy.md)
 selects a 24,000,000 NODO genesis cap, two protocol-controlled reserves,
 a staged creator grant and a declining annual ceiling. Item 1.19 fixes
@@ -641,6 +648,22 @@ phase gate. Each unresolved contradiction below blocks that gate.
   require 2.16, 5.12, 6.15, 8.10–8.12 and 9C–9D. The external Phase 1
   review remains a separate exit requirement.
 
+- [ ] **1.21 · Critical · Qualify hybrid archival and service continuity.**
+  Review [ADR 0023](spec/adr-0023-hybrid-archival.md) and the
+  [protocol archive](spec/protocol-archive.md) against 1.17–1.20.
+  Keep the 1.18 vectors reproducible. Publish separate, independently
+  checked cases for exhaustion, missed discovery, review at the exact
+  cutoff, repeated failures, concurrent restoration, forfeiture and
+  consumption across workers, services and versions. Test helper costs,
+  operator independence and a missing checker. Bound review latency,
+  capacity, storage and verifier overhead under sustained deficits.
+  Freeze pause evidence, approval and resource limits. Cover threshold
+  equality, time jumps, pending disputes, prior credits and resumption.
+  Test version inventories, missing dependencies, recovery window
+  equality and offline replay. Reject activation without evidence of
+  affordable continuous custody, including periods with no paid hours.
+  No change to V1.
+
 **Exit gate:**
 - Specification v1 is published under `docs/spec/` with test vectors.
 - Decisions 1.2–1.15 are recorded as architecture decision records.
@@ -916,7 +939,10 @@ phase gate. Each unresolved contradiction below blocks that gate.
   cycle and slice. Define canonical deduplication across workers, relays
   and task types. Reject stale, oversized, replayed or ambiguous records
   before counting them. Require independent positive and negative vectors,
-  decoder limits and fuzzing. Depends on 1.18 and 2.1–2.13.
+  decoder limits and fuzzing. Bind the persistent key, round, attempt,
+  independent checker, verifier dependencies and fallback. Specify
+  authenticated pause decisions, package manifests, handovers and
+  recovery records. Depends on 1.18, 1.21 and 2.1–2.13.
 
 - [ ] **2.15 · Critical · Authenticate the genesis author and all funding sources.**
   Specify network-bound signing inputs for the creator and independent
@@ -1492,7 +1518,9 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Build isolated successor storage and synthetic transition fixtures
   under 2.14. Commit demand and audit cursors, assignments, original
   work IDs across aggregates and retries, accepted work, coverage,
-  open cycles, budget sources,
+  open cycles, budget sources, dormant needs, review slots and rounds,
+  consumed keys, service status and effective heights, protocol archive
+  roots, operator positions, handovers and recovery records,
   eligible totals, deadlines, pending redistributions, fractional credits,
   paid identities and settlement cursors. Include outstanding obligations
   in the checkpoint and retention rules. Publish receipts, supply, lots,
@@ -1683,6 +1711,10 @@ phase gate. Each unresolved contradiction below blocks that gate.
   handshakes against the devnet in CI.
 
 - [ ] **5.9 · High · History distribution is only a bounded message codec.**
+  For the successor also serve authenticated [protocol archive](spec/protocol-archive.md)
+  pages, chunks and original release records. Test independent mirrors,
+  interrupted retrieval, offline import and complete recovery without
+  upstream servers. Downloading a package cannot install or execute it.
   [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md) defines typed checkpoint, snapshot, range and archival messages with size and request guards. No live P2P handler serves them, requests them from authenticated peers, or installs a verified checkpoint bootstrap. CLI verification of local files does not make a fresh node sync from the network.
   *Fix:* wire authenticated request/response handlers, multi-peer discovery and bounded retrieval into the nonblocking transport; derive seed hashes and proof inclusion heights from finalized blocks rather than peer claims; require an out-of-band recent checkpoint anchor; verify each chunk and replay all later certified blocks before activation. Exercise eclipse, malformed, delayed and conflicting peer responses end to end.
 
@@ -1745,8 +1777,8 @@ treasury issuance and validator accountability rules.
 
 - [ ] **6.4 · Critical · Prove useful service independently of validator status.**
   Rebuild validator scores from 1.14 participation under the original
-  rules. For cooperative protection implement the [1.18 task registry](spec/protection-services.md)
-  and verifiers on the isolated successor. Qualify at least one useful
+  rules. For cooperative protection implement the [1.18 task registry](spec/protection-services.md),
+  the 1.21 extension and verifiers on the isolated successor. Qualify at least one useful
   CPU-only task on a modest machine without an archive. Document what
   the proof establishes, benchmark creation and verification and publish
   independent vectors. Qualify the following services in the order in
@@ -1756,7 +1788,8 @@ treasury issuance and validator accountability rules.
   Depends on 2.14, 3.21, 4.8, 4.15 and 5.11.
 
   - [ ] **6.4.1 · Preserve and retrieve history.** Verify challenges for
-    sealed segments and checkpoints. Distinguish possession, replica
+    sealed segments, checkpoints and versioned protocol packages.
+    Distinguish possession, replica
     evidence, coverage over time and actual recovery. Test loss of a
     provider, withheld data and a valid spot check followed by failed
     retrieval. Measure full restoration by an independent node. Use
@@ -1767,6 +1800,9 @@ treasury issuance and validator accountability rules.
     nine, corrupt fragments, duplicate indices and mixed segments.
     Stage repairs until another node retrieves and verifies the original
     data. Count neither fragments as operators nor retries as new work.
+    Test a temporary helper, bonded destination and independent checker.
+    Reject self-confirmation, reciprocal attestations, duplicate
+    payments for mandatory checks and incomplete restoration.
   - [ ] **6.4.3 · Audit finalized ranges continuously.** Implement bounded
     recurring coverage from a verified opening state. Replay every height,
     signature, QC, rule transition, receipt, supply change, lot, reward,
@@ -1824,6 +1860,12 @@ treasury issuance and validator accountability rules.
 - [ ] **6.9 · Critical · Finalize custody evidence for cooperative protection.**
   Implement [ADR 0014](spec/adr-0014-bounded-storage-and-proof-of-archival.md)
   on the isolated successor with its own genesis, rule hash and test assets.
+  Apply [hybrid custody](spec/adr-0023-hybrid-archival.md) to history,
+  checkpoints and protocol versions. Require complete independent copies,
+  scheduled recovery, verified handover and bond holds during transfer.
+  Exclude temporary caches from permanent replica counts. Exercise
+  provider loss, failed checks and service pauses without releasing
+  obligations or inferring fraud.
   Commit provider registration, escrowed bonds, distinct operators,
   assignments, challenges from finalized seeds, actual inclusion heights,
   outcomes and recovery evidence. Reject duplicate operators per segment,
@@ -1845,7 +1887,8 @@ treasury issuance and validator accountability rules.
 - [ ] **6.11 · Critical · Settle cooperative protection by complete individual hours.**
   Implement the [1.18 rules](spec/cooperative-protection.md) and reproduce
   the [worked cases](spec/protection-vectors.md) under a
-  separate native successor profile with test assets. Depends on 1.18,
+  separate native successor profile with test assets. Qualify the
+  extended rules separately. Depends on 1.18, 1.21,
   2.14, 3.21, 4.8, 4.15, 5.11, 6.1–6.4 and 6.6. Include 6.9 for custody.
   No legacy grant, fee split, archival calculator or VM event can authorize
   a protection payment.
@@ -1859,6 +1902,10 @@ treasury issuance and validator accountability rules.
     and `StateTransitionPreview`.
   - [ ] **6.11.2 · Schedule useful work and verify unique results.**
     Derive bounded queues from finalized blocks and service deadlines.
+    Keep one consumption record per need across rounds. Recheck only
+    persistent deficits and required transitions after cooldown and fresh
+    evidence. Test capacity misses, cursor fairness, no catch-up credit,
+    concurrent restoration, restarts and late results under 1.21.
     Use history size and age, transaction load, pending proofs, coverage
     gaps, confirmed replica deficits and recovery needs. Admit zero or
     more tasks per block. Keep older obligations moving without artificial
@@ -2019,6 +2066,11 @@ treasury issuance and validator accountability rules.
   commitments and refusal to sign at `A` without verified support.
   Preserve a distinct V1 network for the programmable upgrade in 9C.1.
   Never assign different rules to the same activated version on one chain.
+  Bind new successor rule bundles to reproducible verifier inventories.
+  Preserve original records for every version and canceled release.
+  Require offline reconstruction before approval. Rehearse loss of
+  support before and after the cancellation cutoff. Migrate pending
+  reviews and pauses without resetting consumed keys or repricing work.
 
 - [ ] **7.2 · Critical · Governance thresholds and voting power are not frozen by protocol.**
   `src/core/TransactionPayload.cpp:324–345` accepts proposal-supplied fractions and voting windows. `src/node/GovernanceExecutor.cpp:331–336,474–491,671–745` saves the total and evaluates the supplied thresholds. `src/node/ProtocolTransactionDomainExecutor.cpp:294–328,512–522` resolves the owner and voting weight from the mutable registry when voting. Voting power can diverge from the opening total.
@@ -2061,6 +2113,18 @@ treasury issuance and validator accountability rules.
   actions, restores and upgrades. Verify both accepted and rejected paths
   through independent replay. Depends on 6.14 and 7.1–7.8.
 
+- [ ] **7.10 · Critical · Suspend a faulty protection verifier selectively.**
+  Implement the [scoped pause](spec/adr-0023-hybrid-archival.md#pause-one-faulty-verifier)
+  on the successor. Verify dedicated approvals under the frozen set,
+  independent of the suspect predicate. Apply at the next height before
+  deadline processing. Test unrelated consensus progress, transfers,
+  replacement before opening, pinned fallback, uncovered slots, pending
+  disputes, fractional credits, dependent services and custody holds.
+  Reject replayed approvals, unilateral action, widening of scope,
+  diverted funds and automatic restart. Rehearse independent repair,
+  historical replay and delayed reactivation. Depends on 1.21, 2.14,
+  3.21, 6.9, 6.11, 7.1–7.4 and 7.9.
+
 **Exit gate:**
 - A rule change activated at a fixed height has been rehearsed on devnet with mixed-version nodes.
 - Governance and treasury flows, including their rejection paths, have run end-to-end on a test network.
@@ -2095,6 +2159,10 @@ the tools to observe, upgrade and recover nodes.
   Require independently reproducible release builds, signed artifacts,
   an SBOM, container images, a compatibility matrix and storage migrations
   on upgrade (3.15). Preserve the build input reports from 0.5.
+  Publish [offline release packages](spec/protocol-archive.md) with
+  redistributable build inputs, historical specifications, codecs,
+  verification parameters, independent verifiers and vectors. Reproduce
+  each from clean media without GitHub, registries or original authors.
 
 - [ ] **8.6 · Medium · No runbooks.**
   *Fix:* runbooks for installation, the key ceremony, backup and restore, incident response, upgrades, recovery from a consensus halt (3.14), and hardware and network requirements.
@@ -2104,6 +2172,9 @@ the tools to observe, upgrade and recover nodes.
 
 - [ ] **8.8 · High · Deliver an opt-in protection client.** Depends on
   5.11, 6.11 and 8.2–8.4. Qualify against the isolated successor first.
+  - [ ] Distinguish temporary help from bonded custody. Disclose unpaid
+    duties, eligibility, exit and handover requirements before opt-in.
+    Show suspensions, replacements, shortfalls and preserved credits.
   - [ ] Start from a fresh wallet with zero funds. Separate the work key
     from spending and validator keys. Authenticate enrollment, beneficiary
     changes, key recovery and revocation. Never expose signing keys to
@@ -2238,7 +2309,8 @@ and candidate models. None of them is an activated rule.
   conservation for all success,
   failure and migration paths. Bind the 6.11 budget, including eligible
   custody work, to authenticated service. Freeze all ADR 0018 parameters,
-  proof windows and settlement bounds. Carry 6.12–6.14 and 7.9 into V2.
+  proof windows and settlement bounds. Carry 6.12–6.14, 7.9 and the
+  scoped pause rules from 7.10 into V2.
   Prohibit contract authority over native privileges. Keep both service
   reserves and the grant separate from the execution reserve.
 - [ ] **9A.4 · High · Publish conformance and compatibility plans.** Depends
@@ -2286,7 +2358,7 @@ items require 9A and the build, sanitizer and provenance gates of 0.5,
   rollback and the gas charged on failure. A contract event cannot
   satisfy a native payment request.
 - [ ] **9B.4 · Critical · Integrate native protection.** Depends on 9B.3,
-  6.4, 6.9, 6.11–6.14, 7.2–7.5 and 7.9. Reproduce finalized evidence, penalties,
+  6.4, 6.9, 6.11–6.14, 7.2–7.5 and 7.9–7.10. Reproduce finalized evidence, penalties,
   governance, treasury, issuance and cooperative credits with VM load.
   Replay overlapping hours, forfeitures, offline supplements, custody
   and epoch boundaries concurrently. Reject synthetic demand, contract
@@ -2296,6 +2368,9 @@ items require 9A and the build, sanitizer and provenance gates of 0.5,
   Verify timely retrieval by distinct bonded operators, recoverability and bounded budgets
   for executable history. Document the limits of physical replica claims.
   Test proof withholding, fraudulent work, storage churn and starvation.
+  Repeat 1.21 with real helpers, bonded operators and recovery drills.
+  Verify deterministic pause, restart, payment and handover outcomes
+  under load, including lost dependencies and crossed deadlines.
 
 **Exit gate.** Two independently implemented transitions agree on every
 specified acceptance, rejection, fee, write, receipt and root. Pass pinned
@@ -2385,7 +2460,9 @@ release. All items require 9C. V1 results cannot substitute for these runs.
   9D.1–9D.2. Independently reproduce builds, full replay, supply audits,
   archive restoration, upgrade and genesis results. Map every requirement
   to a test, result, digest and reviewer. Document incident drills and
-  operator sign-off.
+  operator sign-off. Recover every historical protocol version and
+  independently replay the chain with upstream services unavailable.
+  Test loss of one permanent operator and a corrupted dependency.
 
 **Exit gate.** All specified tests, SLOs and independent reviews pass.
 No open Critical or High finding, unexplained divergence, missing history

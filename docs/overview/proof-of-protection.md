@@ -46,6 +46,39 @@ could help restore a missing fragment or verify an aging checkpoint.
 The network requests additional copies only when they serve a defined
 purpose. Repeating a finished task does not earn another payment.
 
+## Can I help preserve history part time?
+
+Yes, under the [hybrid archival design](../spec/adr-0023-hybrid-archival.md).
+Proof of Archival supplies evidence about the storage and recovery of
+history. Proof of Protection uses that evidence to credit eligible work
+under the same hourly rules and budget as the other services. There is
+no separate archival payout.
+
+| What you can offer | What you can do | What you commit to |
+| --- | --- | --- |
+| A few hours on a home computer | Take assigned work to cache and relay data, reconstruct a missing piece or verify a recovery independently. | Respect each assignment's deadlines. Temporary assistance requires no custody bond. Temporary copies never count toward the required long-term replicas. |
+| Continuous storage and retrieval | Accept custody of assigned segments, checkpoints or historical protocol files. Supply data for challenges and independent recovery tests. | Post a bond and maintain availability beyond any paid hour. Arrange a verified handover before leaving custody. |
+
+For example, a household computer could help rebuild a missing segment
+and send it to a new custodian. An independent participant must be able
+to retrieve and verify it from that custodian. A successful spot check
+of a few pieces alone cannot establish that the full segment is recoverable.
+Keep the remaining copies safe until the recovery requirements are met.
+
+**Who earns a share?** A helper can earn work units for a distinct
+assignment with funding reserved in advance and an independently
+verified result. A validator checking a proof as part of consensus or
+a custodian serving data already owed under its agreement receives no
+extra units for that duty. A second confirmation, ordinary download or
+unused disk space earns nothing by itself. Each participant still needs
+to qualify for a complete hour.
+
+The archive also preserves the [historical protocol files](../spec/protocol-archive.md)
+needed to interpret old blocks. An independent operator should be able
+to recover the rules, formats, specifications, verifiers and test cases
+for an old version and reproduce its results offline, even if the original
+repository and developers are unavailable.
+
 ## Starting a session
 
 The planned client lets a user create or select a payout address, choose
@@ -61,9 +94,10 @@ assignments when they can run the relevant tasks and meet their deadlines.
   Automatic changes stay inside the user's limits. Show unsupported
   controls before starting a task.
 - Show when the client is waiting for work, the confirmed start,
-  progress toward the next full hour, accepted
-  and rejected work, provisional estimates, credits and redistributions.
-  Before stopping, show how much of the current hour would be lost.
+  progress toward the next full hour, accepted and rejected work,
+  provisional estimates, credits and redistributions. Before stopping,
+  show how much of the current hour would be lost and which custody
+  duties would continue.
 
 A 10% CPU setting limits local use. The protocol measures accepted output.
 If the same computer delivers ten times as much eligible work at 100%,
@@ -165,10 +199,24 @@ the affected hour. The client distinguishes a network shortfall from
 a voluntary stop. Neither creates debt. Earlier completed hours stay
 earned. Testing must measure how often involuntary gaps occur.
 
-[Archival custody](../spec/adr-0014-bounded-storage-and-proof-of-archival.md)
-can require a separate bond and long-term commitments. An hourly credit
-never proves independent replicas or authorizes deletion. Validators still
-need [backed stake](../economics/staking-rewards-and-penalties.md) to vote.
+If a repair expires or runs out of attempts, the network keeps track
+of the missing replica. A new round requires a fresh check against finalized
+evidence that the original need persists. The same repair can earn
+credit only once, even if another worker takes over. If a replica is
+restored and later lost again, the new loss needs its own evidence.
+
+If a fault is confined to one service's proof verifier, the network
+can suspend that version while transfers, consensus and unrelated work
+continue. New assignments using the affected verifier stop. Try to
+replace unopened jobs. Once a minute opens, a pending result needs an
+equivalent verifier approved in advance for that assignment. Otherwise
+it earns zero. If no other assigned job covers that minute, the client
+shows a network shortfall. [Suspension](../spec/adr-0023-hybrid-archival.md#pause-one-faulty-verifier)
+preserves closed results, prior credits and custody obligations.
+
+An hourly credit never proves independent replicas or authorizes
+[deletion of history](../spec/adr-0014-bounded-storage-and-proof-of-archival.md#physical-retention).
+Validators still need [backed stake](../economics/staking-rewards-and-penalties.md) to vote.
 Protection work grants no consensus weight. A validator can participate
 under the same terms as anyone else using distinct assignments.
 

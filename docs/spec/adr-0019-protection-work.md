@@ -14,6 +14,11 @@ need, renewal, cancellation, evidence predicate and limit. Use those
 rules for conformance. Examples of larger ranges and candidate proof
 systems below remain qualification work.
 
+[ADR 0023](adr-0023-hybrid-archival.md) adds successor rules for
+continuous custody, temporary assistance, independent checks and
+selective suspension. Apply the existing service classes to eligible
+[protocol packages](protocol-archive.md) under their own predicates.
+
 ## Decision
 
 Keep the chain independently verifiable and recoverable as its history
@@ -29,9 +34,10 @@ future decision. No external customer or token price is an input.
 
 ## 1. Preserve history and demonstrate recovery
 
-Assign custody of finalized segments and checkpoint data to providers.
+Assign custody of finalized segments, checkpoint data and historical
+protocol packages to providers.
 Challenge selected pieces using unpredictable, verifiable requests after
-the commitment is fixed. Verify the response against the segment, the
+the commitment is fixed. Verify the response against the object, the
 assigned operator, the challenge and its deadline. Schedule independent
 retrieval of complete objects and compare their canonical bytes with the
 original authenticated commitments.
@@ -184,6 +190,9 @@ same transfer cannot authorize a credit on their own.
    the order to the chain, historical rules and finalized anchor. Expire
    or reassign unfinished work under the same demand limit. A retry or a
    new signature cannot turn one result into two paid services.
+   Preserve a persistent need after exhaustion. Only the [review
+   procedure](adr-0023-hybrid-archival.md#a-persistent-need-can-outlive-a-work-round)
+   can authorize a later round for that key.
 4. **Verify and record.** Independent verifiers check assignment,
    timeliness, evidence, uniqueness and cost before accepting any units.
    Persist the result and actual inclusion height. Coverage of a time

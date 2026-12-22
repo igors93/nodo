@@ -16,6 +16,14 @@ can request from protectors. [ADR 0018](adr-0018-cooperative-protection.md)
 governs credit for verified contributions. The retention and recovery
 requirements in this ADR still apply.
 
+For the successor, [ADR 0023](adr-0023-hybrid-archival.md) separates
+continuous bonded custody from temporary assistance and requires
+verified handover. Include [historical protocol packages](protocol-archive.md)
+in custody and recovery planning alongside segments and checkpoints.
+Temporary caches, payments and reports of service cannot satisfy a
+permanent replica requirement. The current segment prototype provides
+no evidence of package recovery.
+
 ## Problem
 
 A blockchain whose every node keeps every block forever makes the storage a
@@ -551,6 +559,9 @@ The development profile pays nothing for reported transfers of snapshots,
 ranges or recovery data. Any successor service task needs independently
 verifiable delivery and a distinct work identity. Reusing a custody
 response as a second claim for serving those bytes is prohibited.
+Ordinary delivery and independent confirmation are covered by the
+[service duties](adr-0023-hybrid-archival.md#who-earns-units). A pause
+of a verification path cannot release an obligation or establish fraud.
 
 ## Wire messages
 

@@ -7,6 +7,11 @@ and [ADR 0019](adr-0019-protection-work.md). A conforming reference must
 produce the specified decisions from the same finalized facts. Values
 below are fixed for this revision. They confer no live payment authority.
 
+[ADR 0023](adr-0023-hybrid-archival.md) specifies a further profile
+for review in 1.21. Apply its round, archival and pause rules only
+under an explicit successor version. The original 1.18 cases use a
+single round, no pause and no fallback. Preserve their original bytes.
+
 [Fixed-function V1](adr-0011-fixed-function-v1.md) retains every type,
 signature domain, limit, root, epoch rule and treasury schedule. Reject
 successor messages on V1. Never interpret a V1 memo, proposal, receipt
@@ -35,7 +40,7 @@ commercial release cannot select this accounting by a configuration flag.
 | `age` | 60 | Completed slot-index difference for overdue work |
 | `lifetime` | 120 | Assignable slices following the trigger slot |
 | `period` | 1440 | Slices between recurring demand generations |
-| `attempts` | 3 | Maximum reservations per underlying demand item |
+| `attempts` | 3 | Maximum reservations per need in a round |
 | `demand` | 1024 | Live demand keys including unresolved attempts |
 | `lanes` | 8 | Maximum assignments per slice |
 | `per_worker` | 2 | Maximum assignments per beneficiary per slice |
@@ -77,8 +82,11 @@ can first feed scheduling at a **later** height. No current block ID,
 final QC or result may be its own signing input.
 
 1. Verify the parent QC, time, active rules and any required migration
-   before processing this height. Process outstanding deadlines strictly
-   before `t` in time order under their original terms. Also process the
+   before processing this height. In 1.21 first apply any [service
+   suspension](adr-0023-hybrid-archival.md#pause-one-faulty-verifier)
+   effective here, including on a time jump. Process outstanding
+   deadlines strictly before `t` in time order under their original terms.
+   Also process the
    exclusive opening and seal bounds equal to `t` before any new opening.
    Finalize missed deadlines against the last eligible records. A jump
    creates no events for empty slots. Use pending indices and arithmetic
@@ -101,7 +109,7 @@ final QC or result may be its own signing input.
    excluding keys retired or consumed at this height. Newly discovered
    rows become usable at the next height.
 
-Within ties use ascending slot, demand key, attempt, beneficiary and
+Within ties use ascending slot, demand key, round, attempt, beneficiary and
 record identity, comparing numbers numerically and IDs as unsigned
 lexicographic bytes. Use the separate funding order below for credits.
 Reject extra, conflicting, noncanonical or unmetered records before a vote.
@@ -184,6 +192,8 @@ disabled if it cannot be met. Only actual archive custody requires a bond.
 Each assignment pins the chain, genesis, policy identity, historical
 program and input commitments, demand key, attempt, beneficiary, work
 key, session, cycle, slice, service, weight, resource caps and deadlines.
+The 1.21 binding also pins the round, verifier version and any qualified
+equivalent fallback for checking the same evidence and disputes.
 After opening finalizes, the qualified service's versioned challenge
 generator takes that exact block ID and the assignment tuple. Never
 select among QC encodings to change the challenge. The later seal binds
@@ -250,6 +260,9 @@ An explicit stop exactly at cycle end preserves the ending hour. A
 reconnect or key change preserves only proven continuity. On a known
 unrecoverable gap cancel unstarted work in that cycle and break the
 session. A gap becomes known when no assigned job can still qualify.
+In 1.21 a suspension that eliminates the last verification path in
+an opened slot causes `NETWORK_SHORTFALL` at its effective height.
+For an unopened slot try the usual substitution first.
 This occurs at failed replacement at opening, the exclusive opening or
 seal bound, the inclusive delivery deadline or the final conclusive
 refutation of the last candidate. Retain the failed job's demand key
@@ -268,9 +281,11 @@ finalized trigger slot in the service catalogue. Fix
 `weight = base * (2 if age_slots >= 60 else 1)`.
 Future reserved time cannot age work early. Each accepted job counts once.
 Keep assignment weight through retries of the same submission. A permitted
-new attempt takes its own terms but cannot reset the original demand
-lifetime or create another paid copy. Disabled services have zero payable
-weight and cannot fill a required lane.
+new attempt takes its own terms but cannot extend its round or create
+another paid copy. Only [fresh independent evidence](adr-0023-hybrid-archival.md#a-persistent-need-can-outlive-a-work-round)
+can qualify the same persistent need for a further round under 1.21.
+Disabled services cannot fill a new lane. Preserve closed results and
+apply the pinned suspension rules to unresolved jobs.
 
 The first reservation fixes the slot's policy, target, rate table and
 authorization, even if a canceled lane is later reused. All lanes in that

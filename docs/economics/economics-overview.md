@@ -86,3 +86,11 @@ has reference calculations. Its provider obligations belong to the
 optional archival service in 6.9. A participant can offer computation
 without assuming custody of an archive. The live state transition does
 not mint archival rewards.
+
+In the [hybrid design](../spec/adr-0023-hybrid-archival.md#who-earns-units)
+the assigned worker can earn units for a verified repair. Ordinary
+delivery, validation and required independent checks earn no separate
+units. A new round retains the original consumption key. A service
+pause cannot redirect unused authority or cancel settled claims.
+Qualification must cover the cost of serving data and checking recovery
+even when there is too little demand for a paid hour.

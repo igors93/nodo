@@ -46,6 +46,14 @@ Demand can persist when transaction volume falls. Excess capacity can
 stay idle. The [successor design](../spec/adr-0018-cooperative-protection.md)
 still needs a verified CPU-only task and an independently audited payment path.
 
+Under the planned [Proof of Archival](../spec/adr-0023-hybrid-archival.md),
+archival work shares the protection budget. Bonded custodians keep assigned
+history available until a verified handover. Part-time helpers can
+recover, deliver or independently check data without taking custody.
+Only distinct, assigned and verified work can earn a share. The network
+also needs to preserve [the rules and tools for each historical version](../spec/protocol-archive.md)
+so an independent operator can audit old blocks offline.
+
 ## What Nodo is not yet
 
 Nodo is not yet:
@@ -64,6 +72,7 @@ Nodo is built around the following goals:
 | Goal | Meaning |
 | --- | --- |
 | Rebuildable state | A node should be able to rebuild accepted state from genesis and finalized history. |
+| Recoverable history | Verify recovery from independent custodians. Track unresolved losses across retries and isolate faults in a service without erasing earned credits. |
 | Verifiable finality | Finalized blocks must carry enough evidence to verify quorum and validity. |
 | Everyday payments | Verify exact recipient credits and make recovery safe across retries, lost connections and device changes. |
 | Privacy by default | Minimize data collection, separate wallet and service roles and explain what public history reveals. |

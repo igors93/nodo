@@ -4,7 +4,10 @@ This catalogue is part of the [cooperative protection specification](cooperative
 It fixes the demand and evidence predicates for the isolated successor.
 The common specification governs admission, deadlines, disputes, scoring
 and settlement. [ADR 0019](adr-0019-protection-work.md) explains the
-purpose of each service. V1 has no such tasks or payments.
+purpose of each service. [ADR 0023](adr-0023-hybrid-archival.md) adds
+the proposed 1.21 rules for persistent needs, helper duties, protocol
+packages and selective suspension. The 1.18 profile uses round zero only.
+V1 has no such tasks or payments.
 
 ## From finalized facts to demand
 
@@ -24,7 +27,7 @@ alone, including at checkpoints.
 
 | Service | Demand key | Finalized trigger |
 | --- | --- | --- |
-| CUSTODY | `(custody,x,r,g)` | A sealed segment or checkpoint has an active bonded assignment for position `r`. Schedule its initial check and periodic rechecks. |
+| CUSTODY | `(custody,x,r,g)` | A sealed segment, checkpoint or qualified [protocol package](protocol-archive.md) has an active bonded assignment for position `r`. Schedule its initial check and periodic rechecks. |
 | REPAIR | `(repair,x,r,deficit)` | The authenticated inventory changes a required position from independently verified to missing. Bind the first such transition height as `deficit`. Require a designated replacement destination. |
 | AUDIT | `(transition,h,g)` | A newly certified block needs independent replay. Later generations request a fresh check of the original block. |
 | EXECUTION | `(transition,h,0)` | A scheduled checkpoint height needs a transition proof for the qualified checkpoint verifier. This selects EXECUTION instead of the initial AUDIT at that height when enabled. |
@@ -45,7 +48,10 @@ Use one net finalized inventory outcome per position and height. A
 destination change preserves the original deficit. A required position
 must exist in the protocol's replication target. A participant cannot
 create paid demand by publishing extra encodings, copies, transactions,
-proof requests or self-reported outages.
+proof requests or self-reported outages. The 1.21 profile permits a
+new round for the **same** confirmed REPAIR or EXECUTION need only
+under [the independent review rule](adr-0023-hybrid-archival.md#a-persistent-need-can-outlive-a-work-round).
+Retain the original trigger separately from the round trigger `b`.
 
 ### Bounded discovery
 
@@ -58,7 +64,9 @@ zero, which has no incoming transition.
 2. Inspect the parent's newly published encoded block once.
 3. Twice, in this order, inspect one older transition for periodic AUDIT
    (`g > 0`), one assigned position for CUSTODY and one confirmed deficit
-   for REPAIR.
+   for REPAIR. In 1.21 use the second REPAIR inspection for a due
+   persistent review when one exists. Only advance the cursor of
+   the search actually performed. Never add a ninth inspection.
 
 The last three searches each persist their own cursor. Use ascending height
 for transitions and canonical `(x,r)` order for positions. Start with the
@@ -79,16 +87,17 @@ A row can serve a slot `j` only for
 slot. Late discovery preserves the original age and expiry. At capacity
 leave the item unassigned, advance the cursor and record a capacity miss.
 Recurring lanes can revisit live needs within their original window.
-A missed one-shot opportunity creates no replacement demand. Expiry
-forbids new reservations and preserves evidence from eligible slots
-through its own dispute cutoff.
+A missed opportunity creates no replacement demand. Expiry forbids
+new reservations in that round. Preserve evidence from eligible slots
+through its own dispute cutoff. In 1.21 keep unresolved source facts
+available for review even when there was no room for a live row.
 
 ### Identity and changes
 
 Reserve an OPEN atom for one attempt at a time. Count a reservation as
 one of at most three attempts across all signing keys, workers and
-versions for that atom. The challenge, assignment ID, service label, policy hash,
-attempt, session, beneficiary and proof packaging never create a new
+versions for that round. The round, challenge, assignment ID, service
+label, policy hash, attempt, session, beneficiary and proof packaging never create a new
 demand key. A failed or canceled attempt can return to OPEN only after
 its outcome is final, while the underlying need remains valid, with
 attempts and slots left. Each new attempt requires a fresh binding.
@@ -103,6 +112,8 @@ Examples include an independently restored position and a publication
 withdrawn by a finalized invalid-encoding determination. A replacement
 must use a different eligible OPEN atom under the common admission rules.
 After opening, judge the original assignment against its pinned context.
+In 1.21 this includes the [pause rule](adr-0023-hybrid-archival.md#pause-one-faulty-verifier)
+for a still-provisional result.
 No administrative cancellation may undo a verified result. If an
 independent result already satisfied the same repair before the assigned
 delivery, the delivery cannot claim a second repair. Compare finalized
@@ -127,7 +138,7 @@ credits under different labels.
 | A different worker submits AUDIT for the same height and generation or includes it again in an aggregate. | Reject the duplicate. Neither a later rule hash nor forfeiture of the first worker's hour creates another need. |
 | The periodic cursor visits block 480 in slot 1,490. | Generation 1 has trigger slot 1,480. A fresh AUDIT can be reserved through 1,600. No missed generations accrue. |
 | A replica fails at height 800, changes destinations twice and is restored independently at height 810. | Keep one deficit keyed by 800 and cancel any unopened repair once restored. A new verified loss at 820 has its own key. |
-| A participant changes keys after the third failed attempt. | The generation is exhausted. No fourth reservation. |
+| A participant changes keys after the third failed attempt. | The round is exhausted. Changing keys never admits another round. |
 
 ## Evidence for one slot
 
@@ -139,7 +150,7 @@ An accepted atom covers that one assigned slot only. The seal binds the
 complete answer and its input and output commitments. Neither a heartbeat
 nor a late reconstruction substitutes for a missing seal.
 
-Verify network, rules, source, demand key, attempt, challenge, worker,
+Verify network, rules, source, demand key, applicable round, attempt, challenge, worker,
 beneficiary, session, cycle, slot and deadlines on every result. The
 historical verifier must independently establish the assigned contribution
 and the following service-specific facts. A worker's own assertion,
@@ -156,7 +167,12 @@ signature or publicly known digest is insufficient.
 A custody job must fit both its underlying obligation's proof window
 and its cooperative slot. Reject incompatible reservations. Require an
 object-specific verifier for each supported custody format. A segment
-answer cannot establish possession of a checkpoint.
+answer cannot establish possession of a checkpoint or protocol package.
+Use the corresponding recovery predicate for each object type. An
+oversized restore or offline build remains an operational obligation.
+It cannot be split into billable chunks to evade the per-job limits.
+Apply [the helper rules](adr-0023-hybrid-archival.md#who-earns-units)
+to suppliers, independent checkers and temporary caches.
 
 For the sampling trial select eight distinct positions uniformly without
 replacement from an authenticated population of `n >= 8`, after publication

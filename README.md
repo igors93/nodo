@@ -54,6 +54,13 @@ share goes to others who qualified during the same intervals, or expires
 unpaid if nobody qualified. [ADR 0018](docs/spec/adr-0018-cooperative-protection.md)
 describes the proposal. The current binary has no such earning mode.
 
+Under the [hybrid archival design](docs/spec/adr-0023-hybrid-archival.md),
+bonded operators keep recoverable copies and part-time helpers can take
+assigned repairs or audits. Proof of Archival supplies evidence to the
+same protection budget. The [protocol archive](docs/spec/protocol-archive.md)
+also preserves the rules and tools needed to replay each historical
+version offline.
+
 The [successor funding plan](docs/spec/adr-0020-genesis-and-monetary-policy.md)
 sets a 24 million NODO genesis cap. Two service reserves without withdrawal
 keys hold 90%. The creator grant locks 5% for four years, followed by at

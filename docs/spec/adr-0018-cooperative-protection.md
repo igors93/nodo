@@ -7,6 +7,10 @@ No live payouts, new V1 wire types or production activation are authorized.
 See [Proof of Protection](../overview/proof-of-protection.md) for the
 participant experience, [ADR 0019](adr-0019-protection-work.md) for
 service evidence and [the roadmap](../roadmap.md) for release gates.
+The [hybrid archival decision](adr-0023-hybrid-archival.md) applies
+the same hourly rules to custodians and temporary helpers. It preserves
+closed results, prior credits and the single budget across a service
+pause or a later review of unresolved work.
 
 ## Decision
 

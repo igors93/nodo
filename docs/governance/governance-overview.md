@@ -43,6 +43,15 @@ A policy change for future budgets requires a versioned protocol review,
 independent economic analysis and delayed activation. Preserve prior
 commitments and the original lock through upgrades and recovery.
 
+A [successor service pause](../spec/adr-0023-hybrid-archival.md#pause-one-faulty-verifier)
+requires a dedicated decision signed by more than two thirds of frozen
+voting weight from at least two qualified operators and finalized on
+chain. It applies from the next height to a named verifier and its
+dependent checks. A pause grants no spending, confiscation, upgrade or
+restart authority. Restoring service requires a reviewed, delayed upgrade.
+Preserve [offline verification material](../spec/protocol-archive.md)
+for each release with its approval, cancellation and activation records.
+
 ## Scope
 
 The [lifecycle audit](lifecycle-audit.md) reconstructs evidence for

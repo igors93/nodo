@@ -77,6 +77,8 @@ Start here if you are new to the project:
 - [Normative funding vectors and worked decisions](spec/genesis-funding-vectors.md)
 - [Native payments, merchant settlement and exchange](spec/adr-0021-everyday-payments.md)
 - [Privacy by default and public verification](spec/adr-0022-privacy.md)
+- [Hybrid archival, unresolved work and selective suspension](spec/adr-0023-hybrid-archival.md)
+- [Preserving historical rules and verifiers for offline replay](spec/protocol-archive.md)
 - [Native checkout, order matching and refunds](spec/everyday-payments.md)
 - [Payment privacy, service access and recovery](spec/payment-privacy.md)
 - [Payment decisions and worked cases](spec/payment-decisions.md)

@@ -8,6 +8,10 @@ and checks additional scheduling, capacity and backing invariants. It
 shares no implementation with the node and never regenerates expectations.
 Run from the repository root with Python 3.10 or newer.
 
+These 55 cases cover the 1.18 profile. The [additional decisions for
+1.21](adr-0023-hybrid-archival.md#decision-examples-for-qualification)
+require separate independent vectors and checks before qualification.
+
 ```sh
 python -B scripts/verify_protection_vectors.py -v
 ```
