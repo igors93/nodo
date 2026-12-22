@@ -21,8 +21,9 @@ services, their evidence and how finalized history creates demand.
 The [participant guide](overview/proof-of-protection.md) explains the
 work and the 8h59 example. Item 1.18 fixes the
 [reference rules](spec/cooperative-protection.md). Item 2.14 implements
-the [evidence codecs and admission](spec/protection-evidence.md). Items
-3.21 and 5.11 remain open for the isolated successor. Items 6.4,
+the [evidence codecs and admission](spec/protection-evidence.md). Item
+3.21 persists their [committed state](spec/protection-persistence.md).
+Item 5.11 remains open for the isolated successor. Items 6.4,
 6.9 and 6.11 implement and audit the economic rules. Items 7.1 and 8.8
 cover migration and the client. Repeat qualification in 9A–10. Preserve
 completed V1 work and historical replay. No V1 wire or reward change is
@@ -1661,7 +1662,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
     waits for independent link and snapshot checks. [Batch tests](../tests/node/history/RetainedHistoryTests.cpp)
     cover capacity limits, restart, cursor corruption and replay parity.
 
-- [ ] **3.21 · Critical · Persist pending protection and settlement state.**
+- [x] **3.21 · Critical · Persist pending protection and settlement state.**
   Build isolated successor storage and synthetic transition fixtures
   under 2.14. Commit demand and audit cursors, assignments, original
   work IDs across aggregates and retries, accepted work, coverage,
@@ -1678,6 +1679,44 @@ phase gate. Each unresolved contradiction below blocks that gate.
   all participants. Preserve the 3.6 and 3.14 signing barriers. Depends
   on 3.4–3.6, 3.8–3.12, 3.15–3.16, 3.18–3.20 and local 3.17 recovery.
   Actual issuance and provider integration remain in Phase 6.
+
+  *Completed.* The [specification](spec/protection-persistence.md) moves
+  the 2.14 admission state into 42 committed DomainTree tables under one
+  ledger root, covering every category above. Each height writes only its
+  changed rows, and indexes replace every scan of enrollments, sessions,
+  pauses and decisions. Rows retire through minute deadline buckets once
+  they can no longer change a decision. Each height retires at most 512
+  rows, and settled slots go 3,600 seconds after settlement. Ended
+  sessions, expired requests, enrollments 30 days after expiry and needs
+  129,600 slices after their trigger follow. A cycle's final status is
+  memoized before its slots retire, and all 1,156 decisions of 2.14 are
+  unchanged. Admission halts at 65,536 retained enrollments, 1,024
+  sessions or 256 cycles, and refuses an assignment past its need window.
+  Pending settlement keeps obligations, carry in groups of 100
+  subdivisions, paid identities, receipts and non-spendable pending lots,
+  and a pending counter that is not supply. Payments stay disabled.
+
+  The [isolated store](../src/protection/ProtectionStore.cpp) appends
+  immutable pages and writes an A/B manifest last. Receipts, supply
+  counters, lots, indexes and state therefore appear together.
+  Checkpoints carry every retained row and outstanding obligation.
+  Damaged, foreign or uncertain stores block, as under 3.6. The store is
+  not wired to the node, so the 3.6 and 3.14 barriers are unchanged. The
+  [multi-hour fixture](spec/protection-persistence-vectors.md) has 2,362
+  records over 3,402 heights and three time jumps. The
+  [store tests](../tests/protection/ProtectionStoreTests.cpp) compare
+  genesis replay, a mid-hour checkpoint plus suffix, batches with a
+  compaction and restarts mid-hour and between credits. They also
+  interrupt 32 publication and compaction boundaries and 22 recoveries,
+  and replay all nine 2.14 scenarios. The largest height wrote 918 rows,
+  at most 240 assignments were retained of 300 accepted, and receipt
+  proofs follow one path. On Windows Release with GCC 16.2, 436 of 445
+  enabled tests passed. The nine others are the pre-existing 300-second
+  timeouts recorded for 2.14. Hosted CI has not run this change.
+
+  Physical compaction rewrites the live state, not the history. Transport
+  remains in 5.11, real service proofs in 6.4, settlement and issuance in
+  6.11–6.14 and migration in 7.1.
 
 - [ ] **3.22 · Critical · Persist restricted principal and annual obligations.**
   Commit the original allocation, remaining reserves, founding principal,

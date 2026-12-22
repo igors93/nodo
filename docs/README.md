@@ -74,6 +74,8 @@ Start here if you are new to the project:
 - [Worked protection vectors and independent checks](spec/protection-vectors.md)
 - [Protection evidence codecs, signing domains and admission](spec/protection-evidence.md)
 - [Protection evidence vectors and independent checks](spec/protection-evidence-vectors.md)
+- [Persistent protection and settlement state](spec/protection-persistence.md)
+- [Protection persistence fixture](spec/protection-persistence-vectors.md)
 - [Genesis allocation, creator lock and long-term funding](spec/adr-0020-genesis-and-monetary-policy.md)
 - [Successor genesis, funding and capacity proof](spec/genesis-funding.md)
 - [Normative funding vectors and worked decisions](spec/genesis-funding-vectors.md)

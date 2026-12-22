@@ -905,6 +905,8 @@ class Gate:
         deny(session.stopped is not None, "STALE")
         deny(not self.live_work_key(r.ben, r.work_key, t), "STALE")
         deny(t >= self.slot_start(r.slot), "OUTSIDE_WINDOW")
+        # 3.21 retention: a need older than 129,600 slices cannot reopen.
+        deny(r.slot > r.original + 129_600, "OUTSIDE_WINDOW")
         need = self.needs.get(r.need_id)
         rounds = need.rounds if need else {}
         live = self.lanes.get((r.slot, r.lane))

@@ -93,8 +93,10 @@ void testRestartAfterEveryRecord(const Json &all, const std::filesystem::path &r
   }
 }
 
-// After a restart every accepted record is only a duplicate and leaves the
-// accepted state unchanged. Two independent runs are byte-identical.
+// After a restart no accepted record is accepted again and none changes the
+// accepted state. A retained record is a duplicate; one whose row the 3.21
+// retention rules already retired is refused by its own window or anchor.
+// Two independent runs are byte-identical.
 void testIdempotentReplayAndDeterminism(const Json &all) {
   for (const auto &scenario : all.at("scenarios")) {
     const std::string name = scenario.at("name").get<std::string>();
@@ -117,8 +119,9 @@ void testIdempotentReplayAndDeterminism(const Json &all) {
         // A record creating a new obligation under a superseded rule is
         // refused as INACTIVE before the duplicate check.
         const Decision code = gate.apply(last, step.bytes);
-        require(code == Decision::DUPLICATE || code == Decision::INACTIVE,
-                name + " replay after restart was accepted again");
+        require(code != Decision::ACCEPTED,
+                name + " replay after restart was accepted again, kind " +
+                    std::to_string(step.bytes.size() > 7 ? step.bytes[7] : 0));
       }
     }
     require(gate.acceptedCount() == accepted, name + " replay changed the accepted state");

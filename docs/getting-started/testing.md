@@ -555,3 +555,9 @@ CTest runs `protection_ProtectionEvidenceVectorTests`,
 `protection_ProtectionEvidencePersistenceTests` and
 `fuzz_Replay_protection_evidence`. The gate they exercise is a test-only
 reference with payments disabled.
+
+The [persistence fixture](../spec/protection-persistence-vectors.md) is
+reproduced by `python scripts/generate_protection_persistence_vectors.py
+--check`. `protection_ProtectionStoreTests` replays it and the 2.14
+scenarios through the [isolated store](../spec/protection-persistence.md),
+including injected interruptions. It takes about a minute on Windows.

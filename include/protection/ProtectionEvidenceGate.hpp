@@ -23,6 +23,10 @@
  */
 namespace nodo::protection {
 
+namespace ledger {
+struct GateTables;
+}
+
 inline constexpr bool kProtectionPaymentsEnabled = false;
 
 class PaymentsDisabled : public std::logic_error {
@@ -128,6 +132,23 @@ public:
 
   // Accounting is outside roadmap 2.14. Always throws PaymentsDisabled.
   [[noreturn]] static void settle();
+
+  // --- committed state (roadmap 3.21, docs/spec/protection-persistence.md) ---
+  // Runs the retirements due at a height that carries no record. Heights
+  // must not decrease. Throws std::invalid_argument without a header.
+  void advance(std::uint64_t height);
+  // Writes the rows changed at the current height into their tables.
+  void commit();
+  // Root of every committed table, after commit().
+  Bytes32 ledgerRoot();
+  // The tables, for the isolated successor store.
+  ledger::GateTables &tables();
+  // Re-reads the transcript and last height after the store replaced the
+  // tables with persisted ones.
+  void reload();
+  // The legacy 2.14 snapshot keeps every accepted record; the store does not.
+  void keepJournal(bool keep);
+  std::optional<std::uint64_t> lastHeight() const;
 
   static Bytes32 contextDigest(const GateContext &context);
 

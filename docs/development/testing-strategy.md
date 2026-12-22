@@ -144,6 +144,15 @@ snapshots, injects interrupted writes and replays the fuzz corpus. These
 tests authenticate and deduplicate evidence. They neither verify real
 service proofs nor settle credits.
 
+Roadmap 3.21 adds the [persistence fixture](../spec/protection-persistence-vectors.md):
+four renewed hours, a shared hour and jumps of two hours, 32 days and 95
+days. The [store tests](../../tests/protection/ProtectionStoreTests.cpp)
+compare genesis replay, a checkpoint plus the suffix, batches with a
+compaction and restarts mid-hour and between credits. They interrupt every
+append, flush, write, sync, rename, truncation and removal, check the row
+and byte bounds of every height and replay all nine 2.14 scenarios through
+the store.
+
 For roadmap 1.21 run `python -B scripts/verify_hybrid_archival_vectors.py -v`.
 It recomputes the [132 hybrid archival cases](../spec/hybrid-archival-vectors.md)
 for rounds, reviews, races, helpers, checkers, latency, pause batches,

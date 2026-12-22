@@ -445,6 +445,7 @@ jobs:
           python scripts/generate_runtime_profile_vectors.py --check
           python scripts/generate_governance_profile_vectors.py --check
           python scripts/generate_protection_evidence_vectors.py --check
+          python scripts/generate_protection_persistence_vectors.py --check
           python scripts/generate_funding_evidence_vectors.py --check
           python scripts/generate_payment_request_vectors.py --check
       - name: Verify the vectors with the independent implementation

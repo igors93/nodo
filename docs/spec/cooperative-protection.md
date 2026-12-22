@@ -445,7 +445,7 @@ fairness, censorship, linked identities, proof costs, replacement failure
 and selective exits. No nominal resource count proves service quality.
 
 The Phase 1 review covers only these reference rules. Canonical
-[codecs and admission](protection-evidence.md) (2.14), persistence (3.21), transport (5.11), real
+[codecs and admission](protection-evidence.md) (2.14), [persistence](protection-persistence.md) (3.21), transport (5.11), real
 service and CPU qualification (6.4), custody (6.9), payment implementation
 (6.11–6.14), upgrades (7.1), clients (8.8), V2 testing and external
 reviews remain separate [roadmap gates](../roadmap.md).

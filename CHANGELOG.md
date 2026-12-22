@@ -4,6 +4,29 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Persistent protection and settlement state (roadmap 3.21)
+
+- The 2.14 admission state now lives in committed DomainTree tables with a
+  ledger root. Each height writes only its changed rows, indexes replace
+  every scan of the participant set and memory holds only touched rows and
+  loaded pages. See [the specification](docs/spec/protection-persistence.md).
+- Rows retire through minute deadline buckets once they can no longer
+  affect a decision: settled slots, ended sessions, expired requests,
+  enrollments 30 days after expiry and needs past 129,600 slices. A cycle's
+  final status is memoized first, and every 2.14 decision is unchanged.
+- Admission halts at 65,536 retained enrollments, 1,024 retained sessions
+  and 256 retained cycles, and refuses an assignment more than 129,600
+  slices after its original trigger.
+- Pending settlement records obligations, fractional carry in groups of
+  100 subdivisions, paid identities, receipts and non-spendable pending
+  lots, with a pending counter that is not supply. Payments stay disabled.
+- An isolated store appends immutable pages and publishes an A/B manifest
+  last, so receipts, lots, indexes and state appear together. Checkpoints
+  carry every outstanding obligation. Damaged or uncertain stores block.
+- Added a multi-hour [fixture](docs/spec/protection-persistence-vectors.md)
+  and tests for replay paths, interruptions at every storage boundary,
+  recovery interruptions and per-height bounds.
+
 ### Payment requests and evidence (roadmap 2.16)
 
 - Added versioned off-chain documents under prefix `0x5201`: a signed
