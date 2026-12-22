@@ -104,6 +104,14 @@ capacity. The [worked examples](../spec/protection-vectors.md) explain the
 units and the separation between evidence fixtures and real proofs.
 Keep the checker independent of the node and any future vector generator.
 
+Roadmap 2.15 adds [funding evidence vectors](../spec/funding-evidence-vectors.md)
+with the same three-way design: a signing writer, an independent
+standard-library checker with its own Ed25519 verifier and the C++ tests
+must agree on 36 genesis cases, 67 codec cases, 92 book decisions and the
+largest encodings. A probe compares both decoders and record IDs on
+2,002 mutated inputs, and the `funding_evidence` fuzz target replays its
+corpus under CTest.
+
 Roadmap 2.14 adds [successor evidence vectors](../spec/protection-evidence-vectors.md).
 A hand-written writer states each decision. An independent
 standard-library checker and the C++ gate must reproduce the 1,156

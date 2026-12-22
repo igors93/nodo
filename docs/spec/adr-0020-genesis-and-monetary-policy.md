@@ -10,7 +10,10 @@ The [1.19 reference rules](genesis-funding.md) freeze the isolated
 profile and prove its admission bound for ongoing funding. The
 [worked decisions](genesis-funding-vectors.md) and
 [normative vectors](genesis-funding-vectors.json) cover the release
-clocks, operator checks, funding sources and capacity limits.
+clocks, operator checks, funding sources and capacity limits. Roadmap
+2.15 fixes the [signed bytes and verification](funding-evidence.md) of
+the terms, operator records, manifest, genesis, clocks, coverage tests,
+releases, reservations and debits, with [independent vectors](funding-evidence-vectors.md).
 
 ## Genesis balance sheet
 

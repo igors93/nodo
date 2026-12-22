@@ -147,6 +147,17 @@ def verify_contract(reports, events):
     for seed, accepted in (("assignment", True), ("stop", True),
                            ("duplicate-enrollment", False), ("foreign-record", False)):
         expect(protection, seed, "ProtectionEvidenceGate::apply", accepted)
+    funding = reports["funding_evidence"]
+    for vector in json.loads((ROOT / "docs/spec/funding-evidence-vectors.json").read_bytes())["codec"]:
+        expect(funding, "record-" + vector["name"], "FundingEvidenceCodec::decode",
+               vector["valid"])
+    expect(funding, "genesis-approved", "FundingVerifier::verifyGenesis")
+    for seed in ("genesis-bad-owner-signature", "genesis-shared-control"):
+        expect(funding, seed, "FundingVerifier::verifyGenesis", False)
+    expect(funding, "books-clock", "FundingBooks::apply")
+    for seed in ("books-second-genesis", "books-other-rules"):
+        expect(funding, seed, "FundingBooks::apply", False)
+    expect(funding, "source-sum-wrap", "FundingEvidenceCodec::decode", False, corpus=1)
     node = reports["v1_node"]
     expect(node, "finalize", "RuntimeBlockPipeline::commitCertifiedBlock")
     expect(node, "reload", "FinalizedBlockStore::reload")

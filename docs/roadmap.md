@@ -39,7 +39,8 @@ and continuity. This adds no pruning authority.
 **Genesis and funding.** [ADR 0020](spec/adr-0020-genesis-and-monetary-policy.md)
 selects a 24,000,000 NODO genesis cap, two protocol-controlled reserves,
 a staged creator grant and a declining annual ceiling. Item 1.19 fixes
-the [reference profile](spec/genesis-funding.md). Items 2.15, 3.22,
+the [reference profile](spec/genesis-funding.md). Item 2.15 implements
+the [genesis and funding evidence](spec/funding-evidence.md). Items 3.22,
 6.12–6.14, 7.9 and 8.9 are open. Rehearse single-author assembly
 in 9C.4 and require independent verification before Phase 10. No amount
 or release date constitutes a live payment or commercial authorization.
@@ -1001,7 +1002,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   committed state, transport and settlement remain in 6.4, 3.21, 5.11
   and 6.11. Keep payments disabled.
 
-- [ ] **2.15 · Critical · Authenticate the genesis author and all funding sources.**
+- [x] **2.15 · Critical · Authenticate the genesis author and all funding sources.**
   Specify network-bound signing inputs for the creator and independent
   operators without self-referential hashes. Pin the approved manifest
   independently. Encode principal types, lots, clocks, coverage evidence,
@@ -1009,6 +1010,54 @@ phase gate. Each unresolved contradiction below blocks that gate.
   test keys, aliasing, duplicate owners, malformed schedules, rounding
   overflow and extra allocations. Compare independent encoders and
   negative vectors. Depends on 1.19 and 2.14.
+
+  *Completed.* The [specification](spec/funding-evidence.md) fixes prefix
+  `0x5101` and nine record kinds: terms, operator records, the approved
+  manifest, genesis, vesting clocks, coverage tests, release receipts,
+  reservations and source debits. Records before genesis bind chain ID,
+  genesis time and rule hash. Records after genesis bind chain ID, genesis
+  ID and rule hash. Operators sign with the owner key and prove possession
+  of the consensus key. The creator signs the manifest once. Terms and
+  operator records name no manifest or genesis hash, so changing the
+  creator signature changes only the genesis ID. The manifest must hold
+  exactly the 51 derived lots. The [test-only verifier](../src/funding/FundingVerifier.cpp)
+  checks a genesis against independently published pins. It refuses
+  another network, a substituted creator, an unpinned document, bad
+  signatures, terms an operator did not sign, an unreviewed operator or
+  control entity, published test keys and shared keys, accounts or
+  control entities. Its books admit clocks, coverage tests, installments,
+  bootstrap withdrawals, reservations and debits only with exact derived
+  amounts and checked 128-bit sums. The creator holds no key or record
+  after genesis, and payments stay disabled.
+
+  Checking the 1.19 capacity requirement showed that validator and
+  treasury credits draw on thousands of five-second reservations. Their
+  debits therefore name per-epoch and per-year aggregates, while
+  protection debits keep at most 100 reservations. The
+  [largest encodings](spec/funding-evidence.md#encoded-lengths-and-capacity)
+  give 75 mandatory records and 309,078 framed bytes per block. That fits
+  the receipt limit beside 1.18 and 1.21 but not the body, so funding
+  data stays out of the body.
+
+  [36 genesis cases, 67 codec cases and 92 book decisions](spec/funding-evidence-vectors.md)
+  are stated by hand. The [independent checker](../scripts/verify_funding_evidence_vectors.py),
+  which has its own Ed25519 verifier and encoder, and the
+  [C++ tests](../tests/funding/FundingEvidenceVectorTests.cpp) reproduce
+  every decision and transcript and rebuild the terms, operators and
+  manifest from their fields. A [probe](../fuzz/FundingProbe.cpp) agrees
+  with the checker on decoding and record IDs for 2,002 mutated inputs.
+  The `funding_evidence` [fuzz target](../fuzz/FundingEvidenceFuzzer.cpp)
+  covers the codec, genesis verification and admission, and its corpus
+  replay passes. V1, the runtime codec and the protection decoder refuse
+  the new prefix, and no other registry knows a `FUND/SIGN/` domain. On
+  Windows Release with GCC 16.2, 433 of 442 enabled tests passed and
+  cppcheck with the CI options found nothing in the new sources. The nine
+  others are the same pre-existing 300-second timeouts recorded for 2.14.
+  Hosted CI has not run this change.
+
+  Persistence of the books, settlement queues, reservation timing against
+  chain time and real operator independence remain in 3.22, 6.12–6.14,
+  7.9, 8.9 and 9C–10.
 
 - [ ] **2.16 · High · Publish interoperable request and receipt vectors.**
   Encode the [1.20 request and receipt decisions](spec/everyday-payments.md).

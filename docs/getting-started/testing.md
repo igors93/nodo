@@ -516,6 +516,17 @@ authenticated packet processing, cross-epoch synchronization and refusal
 of unsupported rules. They run in the Linux Release job. CTest includes
 native genesis, transition, session and upgrade activation tests.
 
+## Funding evidence vectors
+
+The [funding evidence vectors](../spec/funding-evidence-vectors.md) use
+the same arrangement. Append `.exe` on Windows.
+
+```bash
+python -B scripts/verify_funding_evidence_vectors.py
+python -B scripts/verify_funding_evidence_vectors.py --probe build/cmake/nodo_funding_probe
+python scripts/generate_funding_evidence_vectors.py --check
+```
+
 ## Protection evidence vectors
 
 The [successor evidence vectors](../spec/protection-evidence-vectors.md)

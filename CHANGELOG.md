@@ -4,6 +4,31 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Genesis and funding evidence (roadmap 2.15)
+
+- Added versioned binary codecs under prefix `0x5101` for the isolated
+  successor's genesis terms, operator records, approved manifest, genesis,
+  vesting clock, coverage tests, release receipts, reservations and source
+  debits. See [the specification](docs/spec/funding-evidence.md).
+- Operators sign their records with the owner key and prove possession of
+  the consensus key; the creator signs the approved manifest once. Each
+  role has its own `FUND/SIGN/` domain. Terms and operator records name no
+  manifest or genesis hash, so no signature depends on its own result.
+- Added a test-only genesis verifier with independently published pins
+  and books that admit clocks, coverage, releases, reservations and debits.
+  They reject substitution, unpinned changes, unreviewed operators, test
+  keys, aliased keys, accounts and control entities, malformed schedules,
+  unauthorized sources and checked-arithmetic failures. The creator holds
+  no key after genesis. Payments stay disabled.
+- Validator and treasury debits draw on per-epoch and per-year aggregates,
+  so the 75 mandatory funding records per block fit beside the 1.18 and
+  1.21 reservations as receipts of at most 309,078 bytes.
+- Published [36 genesis cases, 67 codec cases and 92 book decisions](docs/spec/funding-evidence-vectors.md)
+  checked by an independent standard-library implementation, the C++ tests
+  and a differential decoder probe. Added the `funding_evidence` fuzz target.
+- V1, the development runtime and the protection profiles are unchanged
+  and reject the new prefix and domains.
+
 ### Hybrid archival qualification (roadmap 1.21)
 
 - Froze the [hybrid archival profile](docs/spec/hybrid-archival.md): rounds

@@ -14,9 +14,11 @@ Only Phase 10 can authorize a fresh commercial genesis under V2.
 successor allocation and annual limits for qualification. The
 [1.19 reference rules](spec/genesis-funding.md) and
 [worked vectors](spec/genesis-funding-vectors.md) specify operator
-eligibility, releases, stake coverage and funding limits. Implementing
-single-author assembly, reserves and settlement remains open. No
-development command creates a commercial grant.
+eligibility, releases, stake coverage and funding limits. Test-only
+[funding evidence codecs](spec/funding-evidence.md) authenticate the
+genesis author, operators and funding sources against independent
+[vectors](spec/funding-evidence-vectors.md). Persistence, reserves and
+settlement remain open. No development command creates a commercial grant.
 
 ## Status matrix
 

@@ -1,4 +1,5 @@
 #include "EncryptedFrameFixture.hpp"
+#include "FundingFixture.hpp"
 #include "HandshakeFixture.hpp"
 #include "JournalSeeds.hpp"
 #include "LocalSeeds.hpp"
@@ -773,6 +774,36 @@ void addProtectionEvidence(Corpus &corpus, const std::filesystem::path &source) 
              hexField(vectors.at("codec").at(0), "hex"));
 }
 
+void addFundingEvidence(Corpus &corpus, const std::filesystem::path &source) {
+  namespace fixture = nodo::fuzz::funding;
+  const Json vectors = readJson(source / "docs/spec/funding-evidence-vectors.json");
+  for (const auto &vector : vectors.at("codec")) {
+    corpus.add("funding_evidence", 0, "record-" + vector.at("name").get<std::string>(),
+               hexField(vector, "hex"));
+  }
+  const auto control = crypto::hexDecode(
+      vectors.at("pins").at("creator_control").get<std::string>());
+  for (const auto &entry : vectors.at("genesis")) {
+    const std::string name = entry.at("name").get<std::string>();
+    if (name == "approved" || name == "bad-owner-signature" || name == "shared-control") {
+      Bytes seed = control;
+      const Bytes genesis = hexField(entry, "hex");
+      seed.insert(seed.end(), genesis.begin(), genesis.end());
+      corpus.add("funding_evidence", 1, "genesis-" + name, seed);
+    }
+  }
+  const Json &books = vectors.at("books").at(0);
+  const Bytes genesis = hexField(books.at("context"), "genesis");
+  const auto controlHash = *fixture::Bytes32::fromBytes(control);
+  const auto &steps = books.at("steps");
+  corpus.add("funding_evidence", 2, "books-clock",
+             fixture::join(controlHash, genesis, hexField(steps.at(0), "hex")));
+  corpus.add("funding_evidence", 2, "books-second-genesis",
+             fixture::join(controlHash, genesis, genesis));
+  corpus.add("funding_evidence", 2, "books-other-rules",
+             fixture::join(controlHash, genesis, hexField(steps.at(11), "hex")));
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -794,6 +825,7 @@ int main(int argc, char **argv) {
     addHistoryMessages(corpus);
     addJsonRpc(corpus);
     addProtectionEvidence(corpus, argv[1]);
+    addFundingEvidence(corpus, argv[1]);
     corpus.add("genesis", 0, "localnet",
                config::GenesisDocumentCodec::encode(
                    test::HistoryChainFixture::genesis()));

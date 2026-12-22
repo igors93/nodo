@@ -347,6 +347,9 @@ Priority and liveness values take `52 + 52*N = 500240` and
 authenticated pages. These arithmetic bounds assume unchanged layouts.
 2.15 must check actual encoded lengths, proof pages and the combined
 work and message reserves with 1.18, including all mandatory payouts.
+The [2.15 check](funding-evidence.md#encoded-lengths-and-capacity) finds
+75 mandatory records of at most 309,078 framed bytes per block, which fit
+the receipt limit beside 1.18 and 1.21 but not the body.
 A larger entry requires a new proof and a versioned transition.
 
 Positive signed header seconds admit fewer than `2^39` budget years.
@@ -424,5 +427,6 @@ as successor treasury room or service backing. Refuse an incompatible
 migration before activation. A prior successor checkpoint must restore
 the exact outstanding books, source order, history and cursors described
 above. Only a distinct, approved fresh genesis can create the 51 lots.
-Implementation, persistence, live governance and independent release
-tests remain open in 2.15, 3.22, 6.12–6.14, 7.9, 8.9 and 9C–10.
+The [2.15 codecs](funding-evidence.md) authenticate the records for
+tests. Persistence, live governance and independent release tests remain
+open in 3.22, 6.12–6.14, 7.9, 8.9 and 9C–10.

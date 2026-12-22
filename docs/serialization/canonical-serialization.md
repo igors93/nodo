@@ -40,7 +40,9 @@ profiles does not guarantee a matching layout. Runtime kind 4 is a block,
 for a body, general evidence and a finalized artifact. Each profile's
 decoder rejects the other prefix version. The isolated successor's
 [protection evidence](../spec/protection-evidence.md) uses prefix versions
-`0x5001` and `0x5002`, which both decoders reject.
+`0x5001` and `0x5002`, and its [genesis and funding evidence](../spec/funding-evidence.md)
+uses `0x5101`. Both decoders reject all three, and each successor decoder
+rejects the others.
 
 [Storage](../architecture/storage-and-reload.md) also uses file-specific
 wrappers. The current genesis document uses `NODO_GENESIS_DOCUMENT_V3`.

@@ -343,6 +343,7 @@ set(NODO_FUZZ_TARGETS
     record:RecordFuzzer:1048578
     v1_node:V1NodeFuzzer:8388618
     protection_evidence:ProtectionEvidenceFuzzer:1048578
+    funding_evidence:FundingEvidenceFuzzer:131073
 )
 set(NODO_FUZZ_SEEDS "${CMAKE_CURRENT_BINARY_DIR}/fuzz-seeds")
 
@@ -373,6 +374,12 @@ nodo_copy_mingw_runtime_dlls(nodo_v1_probe)
 add_executable(nodo_protection_probe fuzz/ProtectionProbe.cpp)
 target_link_libraries(nodo_protection_probe PRIVATE nodo_core)
 nodo_copy_mingw_runtime_dlls(nodo_protection_probe)
+
+# Decoding and record IDs of the genesis and funding evidence codec, compared
+# with the independent decoder by scripts/verify_funding_evidence_vectors.py.
+add_executable(nodo_funding_probe fuzz/FundingProbe.cpp)
+target_link_libraries(nodo_funding_probe PRIVATE nodo_core)
+nodo_copy_mingw_runtime_dlls(nodo_funding_probe)
 
 add_executable(nodo_fuzz_replay fuzz/ReplayMain.cpp)
 target_include_directories(nodo_fuzz_replay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
