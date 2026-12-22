@@ -50,8 +50,9 @@ selects native transfers, signed off-chain requests, verifiable receipts
 and a separate V2 application path for trading. [ADR 0022](spec/adr-0022-privacy.md)
 separates public settlement from private order and device data. Item 1.20
 specifies [checkout](spec/everyday-payments.md) and
-[data handling](spec/payment-privacy.md). Items 2.16, 5.12, 6.15,
-8.10–8.12 and 9C.5 are open. Keep the existing
+[data handling](spec/payment-privacy.md). Item 2.16 fixes the
+[request, carrier and evidence formats](spec/payment-requests.md). Items
+5.12, 6.15, 8.10–8.12 and 9C.5 are open. Keep the existing
 V1 bytes, full fee burn, restricted principal and work eligibility rules.
 Test the [checkout flow](overview/everyday-payments.md) with valueless
 assets before any commercial use.
@@ -1059,7 +1060,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   chain time and real operator independence remain in 3.22, 6.12–6.14,
   7.9, 8.9 and 9C–10.
 
-- [ ] **2.16 · High · Publish interoperable request and receipt vectors.**
+- [x] **2.16 · High · Publish interoperable request and receipt vectors.**
   Encode the [1.20 request and receipt decisions](spec/everyday-payments.md).
   Freeze a bounded off-chain format and dedicated signing context. Match
   QR, link and file decoders across two implementations. Bind issuer,
@@ -1069,6 +1070,41 @@ phase gate. Each unresolved contradiction below blocks that gate.
   noncanonical encodings. Keep request signatures unusable as spending
   authority. Include standalone payment evidence fixtures. Depends on
   1.20, 2.1–2.5 and 2.12. Leave V1 registries unchanged.
+
+  *Completed.* The [specification](spec/payment-requests.md) fixes prefix
+  `0x5201` for three off-chain documents. The signed request binds the
+  1.20 tuple: version, purpose, profile, chain, genesis, native asset,
+  destination, exact raw amount, random 16-byte ID, opening height and
+  block, last height and issuer key, in at most 313 bytes. The optional
+  merchant acknowledgement names the request, credit identity, amount,
+  status and a linked revision. The evidence bundle carries V1 headers
+  from the agreed anchor, the final certificate, the frozen set, the
+  transfer, its receipt and the recipient lot with Merkle proofs. Each
+  signature has its own `PAY/SIGN/` domain. The request key can never
+  control the destination, and no document verifies as a transaction.
+  One canonical `NODO-PAY:` base32 text serves links and QR codes. The raw
+  bytes serve files. All three carriers yield the same document, and
+  every alternate spelling or unsafe link is refused.
+
+  The [vectors](spec/payment-request-vectors.md) state 61 document, 67
+  carrier, 24 opening, 20 evidence, 8 match, 18 acknowledgement and 30
+  decimal cases by hand. The evidence is built from the published
+  [V1 node vectors](spec/v1-node-vectors.json), and the writer checks that
+  re-running them reproduces every block. The [independent checker](../scripts/verify_payment_request_vectors.py)
+  and the [C++ tests](../tests/payment/PaymentRequestVectorTests.cpp)
+  reproduce every decision. A [probe](../fuzz/PaymentProbe.cpp) agrees
+  with the checker on carriers, document bytes and IDs for 2,344 inputs,
+  and the `payment_documents` [fuzz target](../fuzz/PaymentDocumentFuzzer.cpp)
+  replays its corpus. V1, the runtime, protection and funding decoders
+  refuse the prefix, and their signing registries stay unchanged. On
+  Windows Release with GCC 16.2, 435 of 444 enabled tests passed and
+  cppcheck with the CI options found nothing in the new sources. The nine
+  others are the pre-existing 300-second timeouts recorded for 2.14.
+  Hosted CI has not run this change.
+
+  Successor evidence awaits its native proof rules. Verification against
+  live histories, spendability, wallet storage, device trials and the
+  external review remain in 5.12, 6.15, 8.10–8.12 and 9C–9D.
 
 **Exit gate:**
 - Publish a per-version matrix linking every signed object to its producer, verifier, negative vectors and durable consumers. Keep development and V1 fixtures separate.

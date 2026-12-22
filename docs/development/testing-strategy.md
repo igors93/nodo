@@ -168,8 +168,14 @@ Run `python -B scripts/verify_payment_decisions.py -v` to check the
 [1.20 decision cases](../spec/payment-decisions.md) without a network.
 They exercise the [checkout rules](../spec/everyday-payments.md) and
 [data boundaries](../spec/payment-privacy.md) with synthetic facts.
-Keep proof verification, failure injection and genuine device tests
-as separate acceptance requirements.
+Run `python -B scripts/verify_payment_request_vectors.py` for the
+[2.16 document vectors](../spec/payment-request-vectors.md). A signing
+writer, an independent standard-library checker and the C++ tests must
+agree on every carrier, document, opening, evidence, match,
+acknowledgement and decimal case. A probe compares both decoders on
+2,344 inputs, and the `payment_documents` fuzz target replays its corpus.
+Keep proof verification on live histories, failure injection and genuine
+device tests as separate acceptance requirements.
 
 These are acceptance criteria for [ADR 0021](../spec/adr-0021-everyday-payments.md)
 and [ADR 0022](../spec/adr-0022-privacy.md). Run on isolated test assets

@@ -4,6 +4,32 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Payment requests and evidence (roadmap 2.16)
+
+- Added versioned off-chain documents under prefix `0x5201`: a signed
+  payment request binding issuer key, random ID, purpose, profile, chain,
+  genesis, native asset, destination, exact raw amount, opening anchor and
+  last height, an optional merchant acknowledgement with linked
+  corrections, and a standalone evidence bundle for a V1 transfer.
+  See [the specification](docs/spec/payment-requests.md).
+- One canonical `NODO-PAY:` base32 text serves links and QR codes and the
+  raw bytes serve files; all three yield identical documents. Unsafe
+  links, alternate spellings, padding, whitespace, percent encoding and
+  trailing data are refused without a second interpretation.
+- Requests and acknowledgements use dedicated `PAY/SIGN/` domains and a
+  request key that cannot control the destination. No document signature
+  verifies as a transaction or authorizes a debit.
+- Added test-only request opening with network pins, confirmed and revoked
+  keys, duplicate and conflict detection, anchor and expiry checks;
+  evidence verification with header continuity, the finality certificate,
+  Merkle inclusion and the recipient lot; payment matching; and
+  acknowledgement checks.
+- Published [vectors](docs/spec/payment-request-vectors.md) checked by an
+  independent standard-library implementation, the C++ tests and a
+  differential decoder probe, and added the `payment_documents` fuzz target.
+- V1 bytes, kinds and signing registries are unchanged and reject the new
+  prefix and domains.
+
 ### Genesis and funding evidence (roadmap 2.15)
 
 - Added versioned binary codecs under prefix `0x5101` for the isolated

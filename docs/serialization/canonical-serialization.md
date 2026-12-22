@@ -41,7 +41,8 @@ for a body, general evidence and a finalized artifact. Each profile's
 decoder rejects the other prefix version. The isolated successor's
 [protection evidence](../spec/protection-evidence.md) uses prefix versions
 `0x5001` and `0x5002`, and its [genesis and funding evidence](../spec/funding-evidence.md)
-uses `0x5101`. Both decoders reject all three, and each successor decoder
+uses `0x5101`. Off-chain [payment documents](../spec/payment-requests.md)
+use `0x5201`. Both decoders reject all four, and each of these decoders
 rejects the others.
 
 [Storage](../architecture/storage-and-reload.md) also uses file-specific

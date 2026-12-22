@@ -172,6 +172,9 @@ def main():
             probe = build / ("nodo_funding_probe.exe" if os.name == "nt" else "nodo_funding_probe")
             run(sys.executable, "-B", ROOT / "scripts/verify_funding_evidence_vectors.py",
                 "--probe", probe, cwd=work)
+            probe = build / ("nodo_payment_probe.exe" if os.name == "nt" else "nodo_payment_probe")
+            run(sys.executable, "-B", ROOT / "scripts/verify_payment_request_vectors.py",
+                "--probe", probe, cwd=work)
         full_suite(build, work, reports, label, 1 if args.mode == "asan" else args.parallel,
                    args.config if args.mode == "native" else None)
         run(sys.executable, ROOT / "scripts/check_fuzz_coverage.py",

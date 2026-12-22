@@ -158,6 +158,20 @@ def verify_contract(reports, events):
     for seed in ("books-second-genesis", "books-other-rules"):
         expect(funding, seed, "FundingBooks::apply", False)
     expect(funding, "source-sum-wrap", "FundingEvidenceCodec::decode", False, corpus=1)
+    payment = reports["payment_documents"]
+    vectors = json.loads((ROOT / "docs/spec/payment-request-vectors.json").read_bytes())
+    for entry in vectors["carriers"]:
+        if entry["carrier"] == "LINK" and entry["hex"]:
+            expect(payment, "link-" + entry["name"], "PaymentDocumentCodec::openCarrier",
+                   entry["expect"] == "OK")
+    for entry in vectors["documents"]:
+        expect(payment, "document-" + entry["name"], "PaymentDocumentCodec::decode",
+               entry["valid"])
+    for seed, accepted in (("evidence-height-1", True), ("evidence-height-2", True),
+                           ("evidence-forged-vote", False), ("evidence-change-output", False),
+                           ("evidence-key-rotation", False), ("evidence-malformed", False)):
+        expect(payment, seed, "PaymentVerifier::verifyEvidence", accepted)
+    expect(payment, "lowercase-link", "PaymentDocumentCodec::openCarrier", False, corpus=1)
     node = reports["v1_node"]
     expect(node, "finalize", "RuntimeBlockPipeline::commitCertifiedBlock")
     expect(node, "reload", "FinalizedBlockStore::reload")

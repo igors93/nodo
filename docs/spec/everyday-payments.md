@@ -328,8 +328,9 @@ credit.
 
 ## Remaining gates
 
-[Roadmap](../roadmap.md) 2.16 owns interoperable bytes, signing contexts,
-decoders and standalone evidence. Item 5.12 owns verification on real
+[Roadmap](../roadmap.md) 2.16 fixes the interoperable bytes, signing
+contexts, carriers and standalone evidence in the
+[payment document formats](payment-requests.md). Item 5.12 owns verification on real
 histories, 6.15 covers spendability, and 8.10–8.12 cover client behavior
 and privacy. Repeat the [checkout trials](../development/testing-strategy.md#payment-and-privacy-trials)
 in 9C and 9D. A decision fixture cannot qualify a wallet or prove a live

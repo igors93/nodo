@@ -88,6 +88,8 @@ Start here if you are new to the project:
 - [Native checkout, order matching and refunds](spec/everyday-payments.md)
 - [Payment privacy, service access and recovery](spec/payment-privacy.md)
 - [Payment decisions and worked cases](spec/payment-decisions.md)
+- [Payment request, carrier, acknowledgement and evidence formats](spec/payment-requests.md)
+- [Payment request vectors and independent checks](spec/payment-request-vectors.md)
 - [Protocol overview](protocol/protocol-overview.md)
 - [Consensus](protocol/consensus.md)
 - [Blocks and finalization](protocol/blocks-and-finalization.md)

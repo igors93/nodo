@@ -344,6 +344,7 @@ set(NODO_FUZZ_TARGETS
     v1_node:V1NodeFuzzer:8388618
     protection_evidence:ProtectionEvidenceFuzzer:1048578
     funding_evidence:FundingEvidenceFuzzer:131073
+    payment_documents:PaymentDocumentFuzzer:4194305
 )
 set(NODO_FUZZ_SEEDS "${CMAKE_CURRENT_BINARY_DIR}/fuzz-seeds")
 
@@ -380,6 +381,12 @@ nodo_copy_mingw_runtime_dlls(nodo_protection_probe)
 add_executable(nodo_funding_probe fuzz/FundingProbe.cpp)
 target_link_libraries(nodo_funding_probe PRIVATE nodo_core)
 nodo_copy_mingw_runtime_dlls(nodo_funding_probe)
+
+# Carrier and document decisions of the payment request codec, compared with
+# the independent decoder by scripts/verify_payment_request_vectors.py.
+add_executable(nodo_payment_probe fuzz/PaymentProbe.cpp)
+target_link_libraries(nodo_payment_probe PRIVATE nodo_core)
+nodo_copy_mingw_runtime_dlls(nodo_payment_probe)
 
 add_executable(nodo_fuzz_replay fuzz/ReplayMain.cpp)
 target_include_directories(nodo_fuzz_replay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")

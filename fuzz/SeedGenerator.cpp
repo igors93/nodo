@@ -774,6 +774,24 @@ void addProtectionEvidence(Corpus &corpus, const std::filesystem::path &source) 
              hexField(vectors.at("codec").at(0), "hex"));
 }
 
+void addPaymentDocuments(Corpus &corpus, const std::filesystem::path &source) {
+  const Json vectors = readJson(source / "docs/spec/payment-request-vectors.json");
+  for (const auto &entry : vectors.at("carriers")) {
+    if (entry.at("carrier") == "LINK" && !entry.at("hex").get<std::string>().empty()) {
+      corpus.add("payment_documents", 0, "link-" + entry.at("name").get<std::string>(),
+                 hexField(entry, "hex"));
+    }
+  }
+  for (const auto &entry : vectors.at("documents")) {
+    corpus.add("payment_documents", 1, "document-" + entry.at("name").get<std::string>(),
+               hexField(entry, "hex"));
+  }
+  for (const auto &entry : vectors.at("evidence")) {
+    corpus.add("payment_documents", 2, "evidence-" + entry.at("name").get<std::string>(),
+               hexField(entry, "hex"));
+  }
+}
+
 void addFundingEvidence(Corpus &corpus, const std::filesystem::path &source) {
   namespace fixture = nodo::fuzz::funding;
   const Json vectors = readJson(source / "docs/spec/funding-evidence-vectors.json");
@@ -826,6 +844,7 @@ int main(int argc, char **argv) {
     addJsonRpc(corpus);
     addProtectionEvidence(corpus, argv[1]);
     addFundingEvidence(corpus, argv[1]);
+    addPaymentDocuments(corpus, argv[1]);
     corpus.add("genesis", 0, "localnet",
                config::GenesisDocumentCodec::encode(
                    test::HistoryChainFixture::genesis()));
