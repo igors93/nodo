@@ -57,6 +57,13 @@ def arguments(line, values):
     return [Template(word).substitute(values) for word in words[1:]]
 
 
+def check_module_map():
+    modules = read(DOCS / "architecture/module-map.md")
+    missing = sorted(directory.name for directory in (ROOT / "src").iterdir()
+                     if directory.is_dir() and f"| `{directory.name}` |" not in modules)
+    require(not missing, f"Missing modules in architecture/module-map.md: {', '.join(missing)}")
+
+
 def check_versions(cache):
     release = read(ROOT / "VERSION").strip()
     require(field(read(cache), "CMAKE_PROJECT_VERSION:STATIC", "=") == release,
@@ -81,10 +88,7 @@ def check_versions(cache):
     require(f"`{label}`" in status and f"`{label}`" in guide, "Stale profile storage label")
     require(f"`{wire}`" in guide and f"`{current} -> {current}`" in guide,
             "Review the storage guide's wire and migration values")
-    modules = read(DOCS / "architecture/module-map.md")
-    for directory in (ROOT / "src").iterdir():
-        if directory.is_dir():
-            require(f"| `{directory.name}` |" in modules, f"Missing module {directory.name}")
+    check_module_map()
     print(f"Software {release}, wire {wire}, storage {minimum} through {current}")
     return wire, current
 

@@ -205,16 +205,17 @@ Decision FundingBooks::decide(const Decoded &decoded) {
   if (static_cast<int>(kind) <= static_cast<int>(Kind::GENESIS)) {
     return Decision::CONFLICT;
   }
-  const PostGenesis &post = std::visit(
-      [](const auto &body) -> const PostGenesis & {
+  const bool sameNetwork = std::visit(
+      [this](const auto &body) -> bool {
         if constexpr (requires { body.post; }) {
-          return body.post;
+          const auto &post = body.post;
+          return post.chainId == m_chain && post.genesisHash == m_genesis && post.ruleHash == m_rule;
         } else {
           throw std::logic_error("pre-genesis kind");
         }
       },
       decoded.record);
-  if (post.chainId != m_chain || post.genesisHash != m_genesis || post.ruleHash != m_rule) {
+  if (!sameNetwork) {
     return Decision::WRONG_NETWORK;
   }
   if (m_accepted.contains(decoded.id)) {

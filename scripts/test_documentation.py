@@ -10,6 +10,20 @@ import check_markdown_links as markdown
 
 
 class DocumentationTests(unittest.TestCase):
+    def test_module_map_covers_source_directories(self):
+        commands.check_module_map()
+
+    def test_missing_modules_are_reported_together(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(commands, "ROOT", Path(tmp)):
+            source = Path(tmp) / "src"
+            source.mkdir()
+            for name in ("zzz", "core", "aaa"):
+                (source / name).mkdir()
+            (source / "ignored.cpp").touch()
+            with patch.object(commands, "read", return_value="| `core` | Example |"), \
+                    self.assertRaisesRegex(AssertionError, r": aaa, zzz$"):
+                commands.check_module_map()
+
     def test_links(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(markdown, "ROOT", Path(tmp).resolve()):
             root = markdown.ROOT

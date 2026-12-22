@@ -11,11 +11,14 @@ entry gives a repository path. The executable starts in `apps/cli/`.
 | `consensus` | Votes, vote pool, quorum certificates, proposer selection, finalization records, evidence, penalty ledger, recovery store, V1 genesis derivation, deterministic execution and reference models. |
 | `crypto` | Hashes, addresses, secure memory, key files, signer interfaces, signature providers and policy. |
 | `economics` | Monetary policy, emission, score and reward calculations, governance and treasury evidence types, audits and policy validators. |
+| `funding` | Reference verification of successor genesis, release conditions, reserve accounting and debit evidence. Payments remain disabled. |
 | `mempool` | In-memory pending transactions, fee ranking and replacement rules. |
 | `node` | Runtime, admission, daemon, data directory, block pipeline, persistent stores, replay, sync, RPC, governance execution, stake lifecycle, reward settlement and slashing transitions. |
 | `node/consensus` | Runtime-dependent production, proposal, voting, finalization phases and `ConsensusEventLoop`. These classes use the `nodo::consensus` namespace. |
 | `node/history` | Checkpoint and snapshot services, bootstrap verifier, retention policy, pruning engine, history messages, migration and storage status. The live node still requires finalized history for reload. |
 | `p2p` | TCP, peer identities, handshake, encrypted sessions, gossip, discovery, rate limiting, peer reputation and reconnection. |
+| `payment` | Off-chain payment requests, QR and link formats, payment matching, merchant acknowledgements and evidence verification. |
+| `protection` | Cooperative protection evidence, work and settlement decisions, durable storage and recovery of pending obligations in the isolated successor model. |
 | `archive` | Archive segments, provider registration, assignment, challenges, proofs and scoring for the [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md) reference implementation. |
 | `serialization` | Canonical reader and writer, runtime object and message codecs, key-value wrappers and separate V1 codecs. |
 | `staking` | `SecurityWeight` helper. `StakingRegistry` and `ValidatorStakeWeightUpdater` live in `node`. |
