@@ -342,6 +342,7 @@ set(NODO_FUZZ_TARGETS
     journal:JournalFuzzer:1048578
     record:RecordFuzzer:1048578
     v1_node:V1NodeFuzzer:8388618
+    protection_evidence:ProtectionEvidenceFuzzer:1048578
 )
 set(NODO_FUZZ_SEEDS "${CMAKE_CURRENT_BINARY_DIR}/fuzz-seeds")
 
@@ -366,6 +367,12 @@ set_tests_properties(fuzz_GenerateSeeds PROPERTIES FIXTURES_SETUP nodo_fuzz_seed
 add_executable(nodo_v1_probe fuzz/V1Probe.cpp)
 target_link_libraries(nodo_v1_probe PRIVATE nodo_core)
 nodo_copy_mingw_runtime_dlls(nodo_v1_probe)
+
+# Accept/reject decisions of the successor protection evidence codec, compared
+# with the independent decoder by scripts/verify_protection_evidence_vectors.py.
+add_executable(nodo_protection_probe fuzz/ProtectionProbe.cpp)
+target_link_libraries(nodo_protection_probe PRIVATE nodo_core)
+nodo_copy_mingw_runtime_dlls(nodo_protection_probe)
 
 add_executable(nodo_fuzz_replay fuzz/ReplayMain.cpp)
 target_include_directories(nodo_fuzz_replay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")

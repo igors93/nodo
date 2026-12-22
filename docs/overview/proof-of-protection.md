@@ -222,5 +222,7 @@ under the same terms as anyone else using distinct assignments.
 
 Selling spare capacity to other networks is a possible future project.
 The internal service must work without external customers, token price
-inputs or commercial demand. See [the roadmap](../roadmap.md) for the
+inputs or commercial demand. The signed records of each stage already
+have [test-only formats and checks](../spec/protection-evidence.md), with
+payments disabled. See [the roadmap](../roadmap.md) for the
 implementation, incentive review and release gates.

@@ -20,8 +20,9 @@ defines open participation and payment by complete individual hours.
 services, their evidence and how finalized history creates demand.
 The [participant guide](overview/proof-of-protection.md) explains the
 work and the 8h59 example. Item 1.18 fixes the
-[reference rules](spec/cooperative-protection.md). Items 2.14, 3.21
-and 5.11 remain open for the isolated successor. Items 6.4,
+[reference rules](spec/cooperative-protection.md). Item 2.14 implements
+the [evidence codecs and admission](spec/protection-evidence.md) and waits
+for 1.21 to close. Items 3.21 and 5.11 remain open for the isolated successor. Items 6.4,
 6.9 and 6.11 implement and audit the economic rules. Items 7.1 and 8.8
 cover migration and the client. Repeat qualification in 9A–10. Preserve
 completed V1 work and historical replay. No V1 wire or reward change is
@@ -943,6 +944,43 @@ phase gate. Each unresolved contradiction below blocks that gate.
   independent checker, verifier dependencies and fallback. Specify
   authenticated pause decisions, package manifests, handovers and
   recovery records. Depends on 1.18, 1.21 and 2.1–2.13.
+
+  *Implemented and verified. Closure waits for 1.21.* The
+  [specification](spec/protection-evidence.md) fixes prefix `0x5001` for
+  the 1.18 profile and `0x5002` for the 1.21 candidate, 18 record kinds,
+  a `PROT/SIGN/` domain per signing role and typed leaves for system
+  records, whose signing names are reserved. Records bind chain, genesis,
+  rule hash, anchor, need, program, public inputs, beneficiary, key,
+  session, cycle and slot. Versioned inputs cover replay ranges,
+  aggregation, encodings, fragment recovery and sampling. Profile 2 binds
+  round, original trigger, verifier dependencies, fallback and the
+  reserved checker. The [test-only gate](../src/protection/ProtectionEvidenceGate.cpp)
+  checks authentication, windows, uniqueness and consistency before any
+  accounting. It has no payment path and settlement throws.
+
+  [1,146 decisions and 186 codec cases](spec/protection-evidence-vectors.md)
+  are stated by hand. The [independent checker](../scripts/verify_protection_evidence_vectors.py)
+  and the [C++ tests](../tests/protection/ProtectionEvidenceVectorTests.cpp)
+  reproduce every decision and transcript. A [probe](../fuzz/ProtectionProbe.cpp)
+  agrees with the checker on 2,816 mutated inputs. Cases include a wrong
+  task with the matching output digest, stale and forked anchors, replays,
+  duplicate work across workers and task types, the CPU hour from 1.18,
+  redistribution, pause quorum, rounds and protocol packages.
+  [Restart tests](../tests/protection/ProtectionEvidencePersistenceTests.cpp)
+  resume every scenario from durable snapshots, interrupt each atomic
+  write and reject damaged, foreign and reordered snapshots. The
+  `protection_evidence` [fuzz target](../fuzz/ProtectionEvidenceFuzzer.cpp)
+  covers both codecs, snapshot restore and admission. V1, the runtime
+  codec and both signing registries refuse the new prefixes and domains.
+  On Windows Release with GCC 16.2, 431 of 440 enabled tests passed and
+  cppcheck found nothing in the new sources. The nine others exceed 300
+  seconds identically on the unchanged parent revision. Hosted CI has not
+  run this change.
+
+  Profile 2 encodes ADR 0023 as proposed. A change from the 1.21 review
+  takes a new profile number. Real service proofs, persistence of
+  committed state, transport and settlement remain in 6.4, 3.21, 5.11
+  and 6.11. Keep payments disabled.
 
 - [ ] **2.15 · Critical · Authenticate the genesis author and all funding sources.**
   Specify network-bound signing inputs for the creator and independent

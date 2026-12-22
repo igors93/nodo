@@ -98,8 +98,12 @@ staking rules. Existing signatures are never regenerated during projection.
 | Archival registration and proof | [Purpose and signature](../../src/archive/ArchiveSignature.cpp) | [Provider](../../src/archive/ArchiveProvider.cpp) and [proof validation](../../src/archive/ArchivalProof.cpp) | [Archival tests](../../tests/archive/ArchivalProofTests.cpp) |
 | Protocol V1 transaction, vote and proposal | [Reference vectors](../spec/vectors-v1.md) and [block pipeline](../../src/node/V1BlockPipeline.cpp) | [Verified artifact stream](../../src/node/V1ArtifactStream.cpp) | [Independent inputs](../../scripts/test_v1_node.py) and [admission](../../tests/consensus/V1ProposalAdmissionTests.cpp) |
 | Protocol V1 handshake, envelope and peer record | [Conformance vectors](../spec/v1-conformance-vectors.json) and [network admission](../../src/node/V1NetworkAdmission.cpp) | Verification only | [Network rejection tests](../../tests/node/V1NetworkAdmissionTests.cpp) |
+| Successor protection enrollment, request, stop, seal, delivery, coverage, dispute, pause, handover and recovery (prefixes `0x5001` and `0x5002`) | [Codec](../../src/protection/ProtectionEvidenceCodec.cpp) and [admission gate](../../src/protection/ProtectionEvidenceGate.cpp), each role under its own [`PROT/SIGN/` domain](../spec/protection-evidence.md#kind-registry-and-domains) | Test-only gate snapshot. No node service, peer message or producer | [Independent vectors](../spec/protection-evidence-vectors.md), [decoder probe](../../fuzz/ProtectionProbe.cpp) and [restarts](../../tests/protection/ProtectionEvidencePersistenceTests.cpp) |
 
-Domain registration alone does not enable a producer. Runtime governance
+Successor system records such as assignments, outcomes and credits carry
+no individual signature. Their `PROT/SIGN/` names are reserved and refused
+by the signer. The successor domains are absent from the V1 and
+development registries. Domain registration alone does not enable a producer. Runtime governance
 actions use the user transaction signature. Runtime certificates aggregate
 individual vote signatures. Neither the old directory reader nor the V1
 verification entry points grant authority to sign for those profiles.

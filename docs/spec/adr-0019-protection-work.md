@@ -11,7 +11,9 @@ The [successor profile](cooperative-protection.md) fixes clock,
 admission, evidence, funding and settlement for Phase 1. Its
 [service catalogue](protection-services.md) specifies each underlying
 need, renewal, cancellation, evidence predicate and limit. Use those
-rules for conformance. Examples of larger ranges and candidate proof
+rules for conformance. The [evidence codecs](protection-evidence.md)
+version the public inputs of replay ranges, proof aggregation, encoding
+metadata, fragment recovery and sampling. Examples of larger ranges and candidate proof
 systems below remain qualification work.
 
 [ADR 0023](adr-0023-hybrid-archival.md) adds successor rules for

@@ -38,7 +38,9 @@ kinds 1–14 and extensions starting at 256. A matching kind number across
 profiles does not guarantee a matching layout. Runtime kind 4 is a block,
 9 is double-vote evidence and 12 is a finality record. V1 uses those numbers
 for a body, general evidence and a finalized artifact. Each profile's
-decoder rejects the other prefix version.
+decoder rejects the other prefix version. The isolated successor's
+[protection evidence](../spec/protection-evidence.md) uses prefix versions
+`0x5001` and `0x5002`, which both decoders reject.
 
 [Storage](../architecture/storage-and-reload.md) also uses file-specific
 wrappers. The current genesis document uses `NODO_GENESIS_DOCUMENT_V3`.

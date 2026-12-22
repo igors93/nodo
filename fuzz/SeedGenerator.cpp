@@ -3,6 +3,7 @@
 #include "JournalSeeds.hpp"
 #include "LocalSeeds.hpp"
 #include "ProposalFixture.hpp"
+#include "ProtectionFixture.hpp"
 
 #include "../tests/archive/ArchiveTestSupport.hpp"
 #include "../tests/common/HistoryChainFixture.hpp"
@@ -746,6 +747,32 @@ void addJsonRpc(Corpus &corpus) {
   corpus.add("json_rpc", 5, "text", Bytes{'a', 0, '"', 0xff, 0xc3, 0xa9});
 }
 
+// Successor protection evidence (roadmap 2.14): every published record and
+// public input, fixture snapshots and admission after a started session.
+void addProtectionEvidence(Corpus &corpus, const std::filesystem::path &source) {
+  namespace fixture = nodo::fuzz::protection;
+  const Json vectors = readJson(source / "docs/spec/protection-evidence-vectors.json");
+  for (const auto &vector : vectors.at("codec")) {
+    corpus.add("protection_evidence", 0, "record-" + vector.at("name").get<std::string>(),
+               hexField(vector, "hex"));
+  }
+  for (const auto &vector : vectors.at("inputs")) {
+    corpus.add("protection_evidence", 1, "inputs-" + vector.at("name").get<std::string>(),
+               hexField(vector, "hex"));
+  }
+  const fixture::Chain chain;
+  const auto records = fixture::records();
+  const nodo::protection::ProtectionEvidenceGate empty(fixture::context(), chain);
+  corpus.add("protection_evidence", 2, "snapshot-empty", empty.snapshot());
+  corpus.add("protection_evidence", 2, "snapshot-session",
+             fixture::session(chain, records).snapshot());
+  corpus.add("protection_evidence", 3, "assignment", records.assignment);
+  corpus.add("protection_evidence", 3, "stop", records.stop);
+  corpus.add("protection_evidence", 3, "duplicate-enrollment", records.enrollment);
+  corpus.add("protection_evidence", 3, "foreign-record",
+             hexField(vectors.at("codec").at(0), "hex"));
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -766,6 +793,7 @@ int main(int argc, char **argv) {
     addNetworkMessages(corpus);
     addHistoryMessages(corpus);
     addJsonRpc(corpus);
+    addProtectionEvidence(corpus, argv[1]);
     corpus.add("genesis", 0, "localnet",
                config::GenesisDocumentCodec::encode(
                    test::HistoryChainFixture::genesis()));

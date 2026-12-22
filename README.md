@@ -52,7 +52,8 @@ a capped budget.
 Leaving after 8 hours and 59 minutes preserves eight hours. The remaining
 share goes to others who qualified during the same intervals, or expires
 unpaid if nobody qualified. [ADR 0018](docs/spec/adr-0018-cooperative-protection.md)
-describes the proposal. The current binary has no such earning mode.
+describes the proposal. The current binary has no such earning mode. Its
+[evidence formats](docs/spec/protection-evidence.md) exist for tests only.
 
 Under the [hybrid archival design](docs/spec/adr-0023-hybrid-archival.md),
 bonded operators keep recoverable copies and part-time helpers can take

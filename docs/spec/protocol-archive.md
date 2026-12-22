@@ -41,6 +41,8 @@ assumptions. Rehearse it from a clean environment without developer caches.
    hash, the final genesis hash, approval signatures and future block
    commitments from the inputs to the inventory. Build tools must take
    chain-specific inputs separately.
+   The [package record](protection-evidence.md#protocol-packages) encodes
+   this descriptor for the isolated successor.
 2. Publish the exact rule, vector and applicable migration manifests.
    Follow [ADR 0010](adr-0010-protocol-upgrades.md#decision) for its
    canonical bytes and commitments. Each such manifest is limited to

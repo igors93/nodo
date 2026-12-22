@@ -165,6 +165,10 @@ def main():
                 "--build-dir", build, cwd=work)
             probe = build / ("nodo_v1_probe.exe" if os.name == "nt" else "nodo_v1_probe")
             run(sys.executable, ROOT / "scripts/verify_v1_vectors.py", "--probe", probe, cwd=work)
+            probe = build / ("nodo_protection_probe.exe" if os.name == "nt"
+                             else "nodo_protection_probe")
+            run(sys.executable, "-B", ROOT / "scripts/verify_protection_evidence_vectors.py",
+                "--probe", probe, cwd=work)
         full_suite(build, work, reports, label, 1 if args.mode == "asan" else args.parallel,
                    args.config if args.mode == "native" else None)
         run(sys.executable, ROOT / "scripts/check_fuzz_coverage.py",

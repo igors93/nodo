@@ -4,6 +4,26 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Protection evidence (roadmap 2.14)
+
+- Added versioned binary codecs for the isolated successor's protection
+  evidence under prefixes `0x5001` (1.18 profile) and `0x5002` (1.21
+  candidate): enrollment, session requests, starts and stops, assignments,
+  challenges, seals, deliveries, coverage proofs, disputes, outcomes,
+  interval summaries and credits, plus pause decisions, protocol package
+  manifests and bindings, handovers and recovery records. Each signing role
+  has its own `PROT/SIGN/` domain. System-record domains are reserved.
+  See [the specification](docs/spec/protection-evidence.md).
+- Added a test-only admission gate that authenticates, binds, times and
+  deduplicates evidence before any accounting. It persists a checksummed
+  journal snapshot and computes no payment. Settlement stays disabled.
+- Published [1,146 admission decisions and 186 codec cases](docs/spec/protection-evidence-vectors.md)
+  checked by an independent standard-library implementation, the C++ gate
+  and a differential decoder probe. Added the `protection_evidence` fuzz
+  target and restart, interrupted-write and snapshot rejection tests.
+- V1, the development runtime, their codecs and signing registries are
+  unchanged and reject the new prefixes and domains.
+
 ## v0.2.0 — 2026-12-19
 
 ### Upgrade notes

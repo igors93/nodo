@@ -515,3 +515,21 @@ also exercise the compiled CLI, durable reload, historical signatures,
 authenticated packet processing, cross-epoch synchronization and refusal
 of unsupported rules. They run in the Linux Release job. CTest includes
 native genesis, transition, session and upgrade activation tests.
+
+## Protection evidence vectors
+
+The [successor evidence vectors](../spec/protection-evidence-vectors.md)
+have an independent standard-library checker. The probe comparison needs
+the C++ executable from a full build. Append `.exe` on Windows. The
+reproducibility check needs the [locked vector tools](../development/python-dependencies.md).
+
+```bash
+python -B scripts/verify_protection_evidence_vectors.py -v
+python -B scripts/verify_protection_evidence_vectors.py --probe build/cmake/nodo_protection_probe
+python scripts/generate_protection_evidence_vectors.py --check
+```
+
+CTest runs `protection_ProtectionEvidenceVectorTests`,
+`protection_ProtectionEvidencePersistenceTests` and
+`fuzz_Replay_protection_evidence`. The gate they exercise is a test-only
+reference with payments disabled.

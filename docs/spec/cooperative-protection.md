@@ -424,7 +424,8 @@ Using the conservative V1 maxima for the reserved case gives
 `4194304 + 1577278 + 5242880 = 11014462` units. These fit 1,048,576,
 2,096,313 and 16,777,216 respectively with two full certificate
 reservations. This is a feasibility budget for 2.14, **not** a V1
-extension or proof of successor encoding cost. Re-derive the complete
+extension or proof of successor encoding cost. The [2.14 codecs](protection-evidence.md)
+keep each record within the per-item sizes above. Re-derive the complete
 envelope including successor headers, all other native duties and VM
 costs against the actual selected limits before activation. A profile
 with only 5,000,000 units cannot accept this reservation. If anything
@@ -443,7 +444,7 @@ fairness, censorship, linked identities, proof costs, replacement failure
 and selective exits. No nominal resource count proves service quality.
 
 The Phase 1 review covers only these reference rules. Canonical
-codecs and proofs (2.14), persistence (3.21), transport (5.11), real
+[codecs and admission](protection-evidence.md) (2.14), persistence (3.21), transport (5.11), real
 service and CPU qualification (6.4), custody (6.9), payment implementation
 (6.11–6.14), upgrades (7.1), clients (8.8), V2 testing and external
 reviews remain separate [roadmap gates](../roadmap.md).

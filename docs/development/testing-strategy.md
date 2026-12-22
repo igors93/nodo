@@ -104,6 +104,15 @@ capacity. The [worked examples](../spec/protection-vectors.md) explain the
 units and the separation between evidence fixtures and real proofs.
 Keep the checker independent of the node and any future vector generator.
 
+Roadmap 2.14 adds [successor evidence vectors](../spec/protection-evidence-vectors.md).
+A hand-written writer states each decision. An independent
+standard-library checker and the C++ gate must reproduce the 1,146
+admission decisions and transcripts. A probe compares both decoders on
+2,816 mutated inputs. CTest restarts every scenario from durable
+snapshots, injects interrupted writes and replays the fuzz corpus. These
+tests authenticate and deduplicate evidence. They neither verify real
+service proofs nor settle credits.
+
 Roadmap 1.21 needs separate [hybrid archival cases](../spec/adr-0023-hybrid-archival.md#decision-examples-for-qualification).
 Check the last attempt, cooldown equality, late results and independent
 repair racing a new reservation. Repeat a pause at every job stage,

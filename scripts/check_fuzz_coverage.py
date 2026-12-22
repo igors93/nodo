@@ -138,6 +138,15 @@ def verify_contract(reports, events):
             header_bytes = 445 if row["file"] == "historical-bls-conflict" else 469
             require(row["size"] == 1 + 8 + 2 * header_bytes + 8,
                     "equivocation must contain only two signed headers")
+    protection = reports["protection_evidence"]
+    for vector in json.loads((ROOT / "docs/spec/protection-evidence-vectors.json").read_bytes())["codec"]:
+        expect(protection, "record-" + vector["name"], "ProtectionEvidenceCodec::decode",
+               vector["valid"])
+    expect(protection, "snapshot-session", "ProtectionEvidenceGate::restore")
+    expect(protection, "snapshot-checksum", "ProtectionEvidenceGate::restore", False, corpus=1)
+    for seed, accepted in (("assignment", True), ("stop", True),
+                           ("duplicate-enrollment", False), ("foreign-record", False)):
+        expect(protection, seed, "ProtectionEvidenceGate::apply", accepted)
     node = reports["v1_node"]
     expect(node, "finalize", "RuntimeBlockPipeline::commitCertifiedBlock")
     expect(node, "reload", "FinalizedBlockStore::reload")

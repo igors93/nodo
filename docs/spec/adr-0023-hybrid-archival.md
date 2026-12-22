@@ -11,7 +11,9 @@ This decision extends [ADR 0014](adr-0014-bounded-storage-and-proof-of-archival.
 [ADR 0019](adr-0019-protection-work.md). It specifies successor behavior
 to qualify under [roadmap 1.21](../roadmap.md). No custody contract,
 payment, service pause or new wire type is active on the development
-network or V1. In validator key specifications, PoP still means **proof
+network or V1. Profile 2 of the [evidence codecs](protection-evidence.md)
+encodes rounds, pinned verifiers, pauses, packages, handovers and
+recovery records for review under 1.21. In validator key specifications, PoP still means **proof
 of possession**.
 
 ## Two ways to preserve history

@@ -4,6 +4,8 @@
 [V1 rules](protocol-v1.md). The [successor specification](cooperative-protection.md)
 freezes the Phase 1 reference parameters and [worked vectors](protection-vectors.md).
 No live payouts, new V1 wire types or production activation are authorized.
+The [evidence codecs](protection-evidence.md) fix the bytes, signing
+domains and admission checks for roadmap 2.14 without enabling payment.
 See [Proof of Protection](../overview/proof-of-protection.md) for the
 participant experience, [ADR 0019](adr-0019-protection-work.md) for
 service evidence and [the roadmap](../roadmap.md) for release gates.

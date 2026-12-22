@@ -253,6 +253,7 @@ jobs:
         run: |
           python3 scripts/test_documentation.py
           python3 scripts/verify_protection_vectors.py
+          python3 -B scripts/verify_protection_evidence_vectors.py
           python3 scripts/verify_genesis_funding_vectors.py
           python3 scripts/verify_payment_decisions.py
           python3 scripts/test_ci_native.py
@@ -353,7 +354,7 @@ jobs:
       - *archive-provenance
 
   # Fuzzing (roadmap 2.11). The selected decoder targets run under
-  # libFuzzer with ASan, LSan and UBSan. Budget per run: 14 targets, 60 s
+  # libFuzzer with ASan, LSan and UBSan. Budget per run: 15 targets, 60 s
   # each, four at a time, with fixed time, memory and allocation limits per
   # input (scripts/run_fuzzers.sh). The corpus is carried between runs.
   # ───────────────────────────────────────────────────────────────────────────
@@ -440,6 +441,7 @@ jobs:
           python scripts/test_v1_transition_invariants.py
           python scripts/generate_runtime_profile_vectors.py --check
           python scripts/generate_governance_profile_vectors.py --check
+          python scripts/generate_protection_evidence_vectors.py --check
       - name: Verify the vectors with the independent implementation
         run: |
           python scripts/verify_v1_vectors.py
