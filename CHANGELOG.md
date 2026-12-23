@@ -25,7 +25,10 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 - [Reproposal tests](tests/consensus/ConsensusReproposalTests.cpp) run
   four durable event loops through lost PRECOMMITs, a delayed PREVOTE,
   refused same-round certificates, forged PREVOTEs, a new proposer and a
-  restart to one decision. The item stays open on 4.2 and 4.13.
+  restart to one decision. [Daemon tests](tests/node/ReproposalDaemonTests.cpp)
+  restart those validators as `NodeDaemon` instances over loopback TCP
+  with empty mempools, so only the restored valid value can decide. The
+  item stays open on 4.2 and 4.13.
 
 ### Persistent restricted principal and funding obligations (roadmap 3.22)
 

@@ -1817,8 +1817,13 @@ phase gate. Each unresolved contradiction below blocks that gate.
   fresh block and a round-one certificate. A delayed PREVOTE completes the
   next proposer's certificate, which survives a restart. Certificates from
   the lock's round or the proposal's round, damaged proof files and forged
-  PREVOTE weight are refused. Fresh proposals are still journaled only in
-  memory (4.3), and the TCP daemon path has no dedicated reproposal test.
+  PREVOTE weight are refused. [Daemon tests](../tests/node/ReproposalDaemonTests.cpp)
+  then restart all four validators as `NodeDaemon` instances on those
+  directories over loopback TCP. Their mempools are empty, so only the
+  restored valid value can decide the height. The round-two proposer
+  decides the original block after the lost PRECOMMITs. A proposer locked
+  in round one decides the round-two block in round three. Fresh
+  proposals are still journaled only in memory (4.3).
 
 - [ ] **4.2 · Critical · Complete vote, lock and valid-value recovery.**
   Item 3.6 reserves normal and nil votes, saves exact signed results and
