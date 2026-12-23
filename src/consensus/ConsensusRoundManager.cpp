@@ -20,7 +20,8 @@ ConsensusRoundState::ConsensusRoundState()
       m_votedPrevote(false),
       m_votedPrecommit(false),
       m_persistedPrevote(std::nullopt),
-      m_persistedPrecommit(std::nullopt) {}
+      m_persistedPrecommit(std::nullopt),
+      m_validValue(std::nullopt) {}
 
 ConsensusRoundState::ConsensusRoundState(
     std::uint64_t height,
@@ -32,7 +33,8 @@ ConsensusRoundState::ConsensusRoundState(
     bool votedPrevote,
     bool votedPrecommit,
     std::optional<ValidatorVoteRecord> persistedPrevote,
-    std::optional<ValidatorVoteRecord> persistedPrecommit
+    std::optional<ValidatorVoteRecord> persistedPrecommit,
+    std::optional<ValidValueReference> validValue
 )
     : m_height(height),
       m_round(round),
@@ -43,7 +45,8 @@ ConsensusRoundState::ConsensusRoundState(
       m_votedPrevote(votedPrevote),
       m_votedPrecommit(votedPrecommit),
       m_persistedPrevote(std::move(persistedPrevote)),
-      m_persistedPrecommit(std::move(persistedPrecommit)) {}
+      m_persistedPrecommit(std::move(persistedPrecommit)),
+      m_validValue(validValue) {}
 
 std::uint64_t ConsensusRoundState::height() const { return m_height; }
 std::uint64_t ConsensusRoundState::round() const { return m_round; }
@@ -55,6 +58,15 @@ bool ConsensusRoundState::votedPrevote() const { return m_votedPrevote; }
 bool ConsensusRoundState::votedPrecommit() const { return m_votedPrecommit; }
 const std::optional<ValidatorVoteRecord>& ConsensusRoundState::persistedPrevote() const { return m_persistedPrevote; }
 const std::optional<ValidatorVoteRecord>& ConsensusRoundState::persistedPrecommit() const { return m_persistedPrecommit; }
+const std::optional<ValidValueReference>& ConsensusRoundState::validValue() const { return m_validValue; }
+
+ConsensusRoundState ConsensusRoundState::withValidValue(
+    std::optional<ValidValueReference> validValue
+) const {
+    ConsensusRoundState copy = *this;
+    copy.m_validValue = validValue;
+    return copy;
+}
 
 namespace {
 
@@ -146,6 +158,21 @@ bool ConsensusRoundState::isValid() const {
         }
     }
 
+    if (m_validValue.has_value()) {
+        // A certificate is learned in its own round or later. The valid
+        // round never falls below the lock, and two values cannot both be
+        // certified by honest quorums in the lock's round.
+        if (m_validValue->round == 0 || m_validValue->round > m_round ||
+            m_validValue->blockHash.isZero() || m_validValue->proofDigest.isZero()) {
+            return false;
+        }
+        if (hasLock && (m_validValue->round < m_lockedRound ||
+                        (m_validValue->round == m_lockedRound &&
+                         m_validValue->blockHash != *m_lockedBlockHash))) {
+            return false;
+        }
+    }
+
     return true;
 }
 
@@ -162,8 +189,14 @@ std::string ConsensusRoundState::serialize() const {
         << ";votedPrevote=" << (m_votedPrevote ? 1 : 0)
         << ";votedPrecommit=" << (m_votedPrecommit ? 1 : 0)
         << ";persistedPrevoteHex=" << encodeOptionalVoteForRoundState(m_persistedPrevote)
-        << ";persistedPrecommitHex=" << encodeOptionalVoteForRoundState(m_persistedPrecommit)
-        << "}";
+        << ";persistedPrecommitHex=" << encodeOptionalVoteForRoundState(m_persistedPrecommit);
+    // Absent valid values keep the earlier text, which runtime summaries hash.
+    if (m_validValue.has_value()) {
+        oss << ";validRound=" << m_validValue->round
+            << ";validBlockHash=" << m_validValue->blockHash.toHex()
+            << ";validProofDigest=" << m_validValue->proofDigest.toHex();
+    }
+    oss << "}";
     return oss.str();
 }
 
@@ -211,11 +244,20 @@ ConsensusRoundState ConsensusRoundState::deserialize(const std::string& text) {
         decodeOptionalVoteForRoundState(extractField("persistedPrevoteHex"));
     const std::optional<ValidatorVoteRecord> persistedPrecommit =
         decodeOptionalVoteForRoundState(extractField("persistedPrecommitHex"));
+    std::optional<ValidValueReference> validValue;
+    if (body.find(";validRound=") != std::string::npos) {
+        validValue = ValidValueReference{
+            std::stoull(extractField("validRound")),
+            crypto::Hash256::parseHex(extractField("validBlockHash"),
+                                      "ConsensusRoundState.validBlockHash"),
+            crypto::Hash256::parseHex(extractField("validProofDigest"),
+                                      "ConsensusRoundState.validProofDigest")};
+    }
 
     const ConsensusRoundState state(
         height, round, proposer, startedAt,
         lockedBlockHash, lockedRound, votedPrevote, votedPrecommit,
-        persistedPrevote, persistedPrecommit
+        persistedPrevote, persistedPrecommit, validValue
     );
     if (!state.isValid() || state.serialize() != text) {
         throw std::invalid_argument(

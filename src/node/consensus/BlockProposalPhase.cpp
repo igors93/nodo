@@ -65,10 +65,16 @@ BlockProposalResult BlockProposalPhase::propose(
             stored->roundStartedAt() != state.roundStartedAt()) {
           return BlockProposalResult::blocked("Unreconciled consensus round.");
         }
+        // A different locked block can be proposed only with the same
+        // certificate a locked recipient needs: lockedRound < certificate
+        // round < proposal round.
         if (pending ||
             (stored->votedPrevote() && !stored->persistedPrevote()->isNil() &&
              stored->persistedPrevote()->blockHash() != block.hash()) ||
-            (stored->lockedBlockHash() && stored->lockedBlockHash() != block.hash())) {
+            (stored->lockedBlockHash() && stored->lockedBlockHash() != block.hash() &&
+             !ProposalJustification::permitsUnlock(justification, stored->lockedRound(),
+                                                   block.header(), round, set,
+                                                   crypto.policy(), provider))) {
           return BlockProposalResult::skipped("Proposal conflicts with durable vote slots.");
         }
       } catch (const std::exception &error) {
@@ -99,6 +105,35 @@ BlockProposalResult BlockProposalPhase::propose(
     return BlockProposalResult::skipped(
         "Exception during proposal signing or broadcast.");
   }
+}
+
+BlockProposalResult BlockProposalPhase::proposeRound(
+    const node::NodeRuntime &runtime, const std::optional<ValidValue> &validValue,
+    const std::function<std::optional<core::Block>()> &produce,
+    const std::string &proposerAddress, std::uint64_t round, std::int64_t proposedAt,
+    const crypto::Signer &signer, p2p::GossipMesh &gossip,
+    const crypto::SignatureProvider &provider,
+    const node::NodeDataDirectoryConfig *directory) {
+  if (validValue) {
+    // Never fall back to a fresh block: refusing the proof here means the
+    // proof or the round is stale, and a fresh value could not be safer.
+    if (validValue->round >= round) {
+      return BlockProposalResult::skipped("Valid value is not from an earlier round.");
+    }
+    return propose(runtime, validValue->block, proposerAddress, round, proposedAt,
+                   signer, gossip, provider, validValue->justification(), directory);
+  }
+  std::optional<core::Block> fresh;
+  try {
+    fresh = produce ? produce() : std::nullopt;
+  } catch (const std::exception &error) {
+    return BlockProposalResult::skipped(error.what());
+  }
+  if (!fresh) {
+    return BlockProposalResult::skipped("No candidate block is available.");
+  }
+  return propose(runtime, *fresh, proposerAddress, round, proposedAt, signer, gossip,
+                 provider, ProposalJustification::none(), directory);
 }
 
 } // namespace nodo::consensus

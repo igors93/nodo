@@ -1319,6 +1319,16 @@ bool NodeOrchestrator::startConsensus() {
     }
   }
   m_consensusLoop->loadFromRecoveryState(recoveryState);
+  // The durable round names at most one proof file. Others were left by an
+  // interrupted save or by a committed height.
+  try {
+    consensus::ConsensusRecoveryStore::pruneValidValues(
+        recoveryPath, recoveryState.validValue()
+                          ? std::optional(recoveryState.validValue()->proofDigest)
+                          : std::nullopt);
+  } catch (const std::exception &) {
+    // Unreferenced proof files never affect recovery.
+  }
 
   // Wire the block producer callback.
   // Returns a validated candidate block (no QC, no finalization).
@@ -1456,6 +1466,12 @@ void NodeOrchestrator::setLocalNodeIdentity(crypto::KeyPair nodeIdentityKey) {
         "Local node identity requires a valid Ed25519 key pair.");
   }
   m_localNodeIdentity = std::move(nodeIdentityKey);
+}
+
+std::optional<consensus::ValidValue>
+NodeOrchestrator::validValueForProposal(std::uint64_t height, std::uint64_t round) const {
+  return m_consensusLoop ? m_consensusLoop->validValueForProposal(height, round)
+                         : std::nullopt;
 }
 
 std::optional<core::Block> NodeOrchestrator::produceBlock(std::uint64_t height,

@@ -17,9 +17,15 @@ namespace nodo::consensus {
 
 namespace {
 
+// V3 adds a valid-value reference. A state without one keeps the V2 bytes.
 const std::string kRecoverySchemaId = "NODO_CONSENSUS_RECOVERY_STATE_V2";
+const std::string kValidRecoverySchemaId = "NODO_CONSENSUS_RECOVERY_STATE_V3";
 const std::string kIntentSchemaId = "NODO_CONSENSUS_VOTE_INTENT_V1";
+const std::string kValidValueSchemaId = "NODO_CONSENSUS_VALID_VALUE_V1";
+const std::string kValidValueInfix = ".valid-";
 constexpr std::size_t kFileLimit = 1024 * 1024;
+// A 4 MiB proposal and a certificate of the largest set, both in hex.
+constexpr std::size_t kValidValueFileLimit = 12 * 1024 * 1024;
 
 bool parseUint64Strict(
     const std::string& value,
@@ -130,23 +136,27 @@ std::string ConsensusRecoveryStore::encode(
         throw std::invalid_argument("Invalid consensus round state cannot be persisted.");
     }
 
+    std::vector<std::pair<std::string, std::string>> fields{
+        {"height", std::to_string(state.height())},
+        {"round", std::to_string(state.round())},
+        {"proposerAddress", state.proposerAddress()},
+        {"roundStartedAt", std::to_string(state.roundStartedAt())},
+        {"lockedBlockHash", state.lockedBlockHash().has_value()
+                                ? state.lockedBlockHash()->toHex()
+                                : std::string("-")},
+        {"lockedRound", std::to_string(state.lockedRound())},
+        {"votedPrevote", state.votedPrevote() ? "1" : "0"},
+        {"votedPrecommit", state.votedPrecommit() ? "1" : "0"},
+        {"persistedPrevoteHex", encodeOptionalVote(state.persistedPrevote())},
+        {"persistedPrecommitHex", encodeOptionalVote(state.persistedPrecommit())}
+    };
+    if (const auto &valid = state.validValue()) {
+        fields.emplace_back("validRound", std::to_string(valid->round));
+        fields.emplace_back("validBlockHash", valid->blockHash.toHex());
+        fields.emplace_back("validProofDigest", valid->proofDigest.toHex());
+    }
     auto content = serialization::KeyValueFileCodec::serialize(
-        kRecoverySchemaId,
-        {
-            {"height", std::to_string(state.height())},
-            {"round", std::to_string(state.round())},
-            {"proposerAddress", state.proposerAddress()},
-            {"roundStartedAt", std::to_string(state.roundStartedAt())},
-            {"lockedBlockHash", state.lockedBlockHash().has_value()
-                                    ? state.lockedBlockHash()->toHex()
-                                    : std::string("-")},
-            {"lockedRound", std::to_string(state.lockedRound())},
-            {"votedPrevote", state.votedPrevote() ? "1" : "0"},
-            {"votedPrecommit", state.votedPrecommit() ? "1" : "0"},
-            {"persistedPrevoteHex", encodeOptionalVote(state.persistedPrevote())},
-            {"persistedPrecommitHex", encodeOptionalVote(state.persistedPrecommit())}
-        }
-    );
+        state.validValue() ? kValidRecoverySchemaId : kRecoverySchemaId, fields);
     if (content.size() > kFileLimit) {
         throw std::length_error("Consensus round exceeds recovery file limit.");
     }
@@ -159,26 +169,29 @@ std::optional<ConsensusRoundState> parseState(
     const std::string& content
 ) {
     try {
+        const bool hasValidValue = content.starts_with(kValidRecoverySchemaId);
         const serialization::KeyValueFileDocument doc =
             serialization::KeyValueFileCodec::parse(
                 content,
-                kRecoverySchemaId
+                hasValidValue ? kValidRecoverySchemaId : kRecoverySchemaId
             );
 
-        doc.requireOnlyFields(
-            {
-                "height",
-                "round",
-                "proposerAddress",
-                "roundStartedAt",
-                "lockedBlockHash",
-                "lockedRound",
-                "votedPrevote",
-                "votedPrecommit",
-                "persistedPrevoteHex",
-                "persistedPrecommitHex"
-            }
-        );
+        std::set<std::string> allowed{
+            "height",
+            "round",
+            "proposerAddress",
+            "roundStartedAt",
+            "lockedBlockHash",
+            "lockedRound",
+            "votedPrevote",
+            "votedPrecommit",
+            "persistedPrevoteHex",
+            "persistedPrecommitHex"
+        };
+        if (hasValidValue) {
+            allowed.insert({"validRound", "validBlockHash", "validProofDigest"});
+        }
+        doc.requireOnlyFields(allowed);
 
         std::uint64_t height = 0;
         std::uint64_t round = 0;
@@ -213,6 +226,17 @@ std::optional<ConsensusRoundState> parseState(
         const std::optional<ValidatorVoteRecord> persistedPrecommit =
             decodeOptionalVote(doc.requireField("persistedPrecommitHex"));
 
+        std::optional<ValidValueReference> validValue;
+        if (hasValidValue) {
+            ValidValueReference reference;
+            if (!parseUint64Strict(doc.requireField("validRound"), reference.round)) {
+                return std::nullopt;
+            }
+            reference.blockHash = doc.requireHash("validBlockHash");
+            reference.proofDigest = doc.requireHash("validProofDigest");
+            validValue = reference;
+        }
+
         const ConsensusRoundState state(
             height,
             round,
@@ -223,7 +247,8 @@ std::optional<ConsensusRoundState> parseState(
             votedPrevoteStr == "1",
             votedPrecommitStr == "1",
             persistedPrevote,
-            persistedPrecommit
+            persistedPrecommit,
+            validValue
         );
 
         if (!isPersistableRoundState(state)) {
@@ -334,6 +359,121 @@ bool ConsensusRecoveryStore::remove(
         return true;
     } catch (const std::exception&) {
         return false;
+    }
+}
+
+namespace {
+
+std::string encodeValidValue(std::uint64_t height, const ValidValue& value) {
+    if (height == 0 || value.block.index() != height || !value.isConsistent()) {
+        throw std::invalid_argument("Inconsistent consensus valid value.");
+    }
+    auto content = serialization::KeyValueFileCodec::serialize(
+        kValidValueSchemaId,
+        {{"height", std::to_string(height)},
+         {"round", std::to_string(value.round)},
+         {"blockHash", value.block.hash().toHex()},
+         {"block", serialization::KeyValueFileCodec::bytesText(value.block.encode())},
+         {"certificate",
+          serialization::KeyValueFileCodec::bytesText(value.certificate.encode())}});
+    if (content.size() > kValidValueFileLimit) {
+        throw std::length_error("Consensus valid value exceeds its file limit.");
+    }
+    return content;
+}
+
+std::string validValuePrefix(const std::filesystem::path& path) {
+    return path.filename().string() + kValidValueInfix;
+}
+
+} // namespace
+
+std::filesystem::path ConsensusRecoveryStore::validValuePath(
+    const std::filesystem::path& path, const crypto::Hash256& digest
+) {
+    return path.parent_path() / (validValuePrefix(path) + digest.toHex());
+}
+
+crypto::Hash256 ConsensusRecoveryStore::validValueDigest(
+    std::uint64_t height, const ValidValue& value
+) {
+    return crypto::sha256(encodeValidValue(height, value));
+}
+
+ValidValueReference ConsensusRecoveryStore::saveValidValue(
+    const std::filesystem::path& path, std::uint64_t height, const ValidValue& value
+) {
+    const auto content = encodeValidValue(height, value);
+    const ValidValueReference reference{value.round, value.block.hash(),
+                                        crypto::sha256(content)};
+    // The name commits to the content, so an existing file is never replaced
+    // by different bytes and a rewrite of the same value changes nothing.
+    storage::AtomicFile::writeTextFile(validValuePath(path, reference.proofDigest), content);
+    return reference;
+}
+
+std::optional<ValidValue> ConsensusRecoveryStore::loadValidValue(
+    const std::filesystem::path& path, std::uint64_t height,
+    const ValidValueReference& reference
+) {
+    const auto file = validValuePath(path, reference.proofDigest);
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(file, error)) ||
+        error || std::filesystem::file_size(file, error) > kValidValueFileLimit || error) {
+        return std::nullopt;
+    }
+    try {
+        const auto content = storage::AtomicFile::readTextFile(file);
+        if (content.size() > kValidValueFileLimit ||
+            crypto::sha256(content) != reference.proofDigest) {
+            return std::nullopt;
+        }
+        const auto doc = serialization::KeyValueFileCodec::parse(content, kValidValueSchemaId);
+        doc.requireOnlyFields({"height", "round", "blockHash", "block", "certificate"});
+        std::uint64_t storedHeight = 0;
+        std::uint64_t storedRound = 0;
+        if (!parseUint64Strict(doc.requireField("height"), storedHeight) ||
+            !parseUint64Strict(doc.requireField("round"), storedRound) ||
+            storedHeight != height || storedRound != reference.round ||
+            doc.requireHash("blockHash") != reference.blockHash) {
+            return std::nullopt;
+        }
+        ValidValue value{storedRound, core::Block::decode(doc.requireBytes("block")),
+                         QuorumCertificate::decode(doc.requireBytes("certificate"),
+                                                   ValidatorVoteDecision::PREVOTE)};
+        if (value.block.hash() != reference.blockHash ||
+            encodeValidValue(height, value) != content) {
+            return std::nullopt;
+        }
+        return value;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+void ConsensusRecoveryStore::pruneValidValues(
+    const std::filesystem::path& path, const std::optional<crypto::Hash256>& keep
+) {
+    const auto directory = path.parent_path();
+    std::error_code error;
+    if (directory.empty() || !std::filesystem::is_directory(directory, error)) {
+        return;
+    }
+    const auto prefix = validValuePrefix(path);
+    std::vector<std::filesystem::path> stale;
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        const auto name = entry.path().filename().string();
+        if (!name.starts_with(prefix) || name.size() != prefix.size() + 64) {
+            continue;
+        }
+        const auto digest = crypto::Hash256::fromHex(name.substr(prefix.size()));
+        if (digest && digest != keep &&
+            std::filesystem::is_regular_file(entry.symlink_status())) {
+            stale.push_back(entry.path());
+        }
+    }
+    for (const auto& file : stale) {
+        storage::AtomicFile::removeDurable(file);
     }
 }
 

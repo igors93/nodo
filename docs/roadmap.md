@@ -1795,14 +1795,40 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Item 2.13 verifies every attached PREVOTE certificate and requires one strictly later than the lock for switching values. `NodeDaemon::maybeProposeBlock` still builds a fresh proposal. The event loop lacks durable valid-value and proof recovery.
   Persist the validated value, round and proof. Re-propose with the required justification and enforce `lockedRound < validRound < proposalRound` when switching. Test lost PRECOMMITs, delayed QCs, equal-round rejection, a new proposer and restart through eventual decision. Depends on 1.15–1.16, 2.13, 4.2 and 4.13.
 
+  *Implemented, open on 4.2 and 4.13:* the [event loop](../src/node/consensus/ConsensusEventLoop.cpp)
+  keeps the highest PREVOTE-certified value with its block, round and
+  certificate. A current-round quorum, the verified attachment of the
+  current proposal or a late quorum for one of the last two earlier
+  proposals can raise it, never lower it, and it never falls below the
+  lock. The round file names a proof file by its SHA-256. With a matching
+  PREVOTE, one reservation records the certificate, lock and PRECOMMIT
+  intent. Restart verifies the file against the frozen set and refuses a
+  missing, altered or foreign certificate. `NodeDaemon` signs the valid
+  value again through `BlockProposalPhase::proposeRound` and builds a
+  fresh block only without one. Proposer and recipient switch only for
+  `lockedRound < validRound < proposalRound`. Locks, local PRECOMMITs and
+  valid values count only individually verified PREVOTEs.
+
+  [Reproposal tests](../tests/consensus/ConsensusReproposalTests.cpp) run
+  four loops on durable data directories under a controlled network. A
+  new proposer restarts after every PRECOMMIT is lost and decides the
+  original block in round two. A validator locked in round one switches
+  to a round-two certificate as round-three proposer, after refusing a
+  fresh block and a round-one certificate. A delayed PREVOTE completes the
+  next proposer's certificate, which survives a restart. Certificates from
+  the lock's round or the proposal's round, damaged proof files and forged
+  PREVOTE weight are refused. Fresh proposals are still journaled only in
+  memory (4.3), and the TCP daemon path has no dedicated reproposal test.
+
 - [ ] **4.2 · Critical · Complete vote, lock and valid-value recovery.**
   Item 3.6 reserves normal and nil votes, saves exact signed results and
   locks before broadcast, halts on uncertain writes and advances the
   consensus slots with local and imported finality. [Event loop tests](../tests/consensus/ConsensusEventLoopCandidateTests.cpp)
   cover interrupted vote persistence and consecutive first-round heights.
-  Complete durable valid-value and proof recovery with 4.1. Test restart
-  on each transition, including remote signer failures, lost replies and
-  competing proposals. Depends on 3.6–3.7 and 4.10. Required by 4.1 and 4.3.
+  Item 4.1 persists the valid value and its PREVOTE certificate with the
+  lock and restores them on restart. Test restart on each transition,
+  including remote signer failures, lost replies and competing proposals.
+  Depends on 3.6–3.7 and 4.10. Required by 4.1 and 4.3.
 
 - [ ] **4.3 · Critical · Complete signer fencing across local and remote signers.**
   The external adapter in 2.12 checks a durable watermark. Local votes now reserve a digest in the data directory (3.6). Independent copies of a signing key still need shared fencing.
@@ -1877,6 +1903,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
 - [ ] **4.13 · Critical · PREVOTE weight can affect a lock before authentication.**
   `src/crypto/ProtocolCryptoContext.cpp:49–65,89–101` selects development policy for localnet and testnet. `src/node/NodeRuntime.cpp:505–511` passes that policy to the collector. `src/consensus/VotePool.cpp:344–365` skips signature verification in development mode. `src/node/consensus/ConsensusEventLoop.cpp:454–470,207–220,324–332` checks structure, relays accepted votes and sums weight before locking and signing PRECOMMIT. The later QC builder at `src/consensus/QuorumCertificate.cpp:617–648` checks signatures and identity. This finding concerns earlier state changes and does not establish acceptance of an invalid final QC.
   Verify the exact vote, historical membership, network, parent, height, round, step and grouping fields before storage, relay, counting or conflict detection in all network profiles. Count each authorized weight once. Test invalid signatures, wrong keys, stale sets and mixed vote groups through the event loop and TCP. Assert no relay, lock or local PRECOMMIT. Depends on 1.3–1.4 and 2.6–2.8. Blocks 4.1 and 4.8.
+  Since 4.1 a lock, a local PRECOMMIT or a valid value needs a PREVOTE certificate built from individually verified votes, and a forged PREVOTE in the development pool no longer locks. Storage, relay and conflict detection still admit development votes unverified.
 
 - [ ] **4.14 · Critical · The penalty predicate can classify honest votes as equivocation.**
   `src/consensus/SlashingEvidence.cpp:21–33,223–226,564–609` groups by validator, height and round. A different decision or reason changes the target. `src/consensus/ValidatorVoteBuilder.cpp:29–70` normally produces both PREVOTE and PRECOMMIT for one block. The history verifier checks both signatures, and `src/node/CanonicalSlashingTransition.cpp:372–441` consumes this predicate. `src/consensus/ValidatorVoteRecord.cpp:263–301` lacks explicit chain and genesis binding, unlike V1 kind 6.

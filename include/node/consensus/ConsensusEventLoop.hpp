@@ -9,6 +9,7 @@
 #include "consensus/ConsensusRoundManager.hpp"
 #include "consensus/EvidencePool.hpp"
 #include "consensus/QuorumCertificate.hpp"
+#include "consensus/ValidValue.hpp"
 #include "consensus/ValidatorVoteRecord.hpp"
 #include "consensus/VotePool.hpp"
 #include "crypto/CryptoPolicy.hpp"
@@ -180,9 +181,21 @@ public:
 
   /*
    * Restore BFT lock/vote state from a persisted ConsensusRoundState.
-   * Called during startup to avoid double-voting after restart.
+   * Called during startup to avoid double-voting after restart. A named
+   * valid value is read from the recovery path and must extend the tip
+   * with a PREVOTE quorum of the frozen set. Otherwise this throws.
    */
   void loadFromRecoveryState(const ConsensusRoundState &state);
+
+  /*
+   * ADR 0015: the scheduled proposer of (height, round) signs its highest
+   * valid value again, with the PREVOTE certificate as justification.
+   * Empty means there is none for this height before `round`, so the
+   * proposer builds a fresh block.
+   */
+  std::optional<ValidValue> validValueForProposal(std::uint64_t height,
+                                                  std::uint64_t round) const;
+  const std::optional<ValidValue> &validValue() const;
 
 private:
   void resetRoundVotes();
@@ -229,6 +242,21 @@ private:
   // One authenticated header per observed round is enough to prove a conflict.
   std::uint64_t m_observedProposalHeight = 0;
   std::map<std::uint64_t, SignedProposalHeader> m_observedProposalHeaders;
+
+  // The highest value this validator saw certified by PREVOTEs at this
+  // height, and the durable reference that names its proof file.
+  std::optional<ValidValue> m_validValue;
+  std::optional<ValidValueReference> m_validValueReference;
+
+  // Proposals adopted in earlier rounds of this height, kept so a PREVOTE
+  // quorum that completes after the round ended still yields a valid value.
+  std::map<std::uint64_t, node::SignedBlockProposalMessage> m_retainedCandidates;
+  // Authenticated PREVOTEs for those proposals that arrived after this node
+  // left their round. The pool rejects them as stale.
+  std::map<std::uint64_t, std::map<std::string, ValidatorVoteRecord>> m_latePrevotes;
+  // Vote counts already tried for each round and block, so the same
+  // signatures are not verified again on every tick.
+  std::map<std::pair<std::uint64_t, crypto::Hash256>, std::size_t> m_certificateAttempts;
 
   // An authenticated proposal for exactly the next round may arrive before a
   // slightly slower local clock advances. Keep a small, round-scoped buffer so
@@ -280,8 +308,27 @@ private:
   bool advanceRoundIfTimedOut(std::int64_t now, ConsensusTickResult &result);
 
   ConsensusRoundState recoveryState() const;
+
+  // A verified PREVOTE certificate for this block and round from the pool
+  // and late votes. Each vote is checked on its own first, so a minority of
+  // bad signatures cannot hide a quorum.
+  std::optional<QuorumCertificate>
+  certifyPrevotes(const core::Block &block, std::uint64_t round,
+                  const core::ValidatorRegistry &validators);
+
+  // Raise the valid value under the ADR 0015 rules and persist it before
+  // use. Returns false only after a durable failure halted the runtime.
+  bool learnValidValue(const ValidValue &value, ConsensusTickResult &result);
+  bool learnDelayedCertificates(const core::ValidatorRegistry &validators,
+                                ConsensusTickResult &result);
+  bool admitLatePrevote(const ValidatorVoteRecord &vote);
+  void retainCandidate(std::uint64_t round);
+  void pruneRetainedCandidates();
+  bool isLocalValidator(const core::ValidatorRegistry &validators) const;
+  // `learned` is recorded with a PRECOMMIT for its block (signRoundVote).
   bool castVote(const core::Block *target, ValidatorVoteDecision decision,
-                std::int64_t now, ConsensusTickResult &result);
+                std::int64_t now, ConsensusTickResult &result,
+                const ValidValue *learned = nullptr);
 
   bool persistedVoteMatchesCandidate(const ValidatorVoteRecord &vote,
                                      const core::Block *candidate,

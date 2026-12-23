@@ -25,10 +25,13 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <iterator>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace nodo::consensus {
 
@@ -72,6 +75,25 @@ void ConsensusEventLoop::setDataDirectoryConfig(
 
 void ConsensusEventLoop::loadFromRecoveryState(
     const ConsensusRoundState &state) {
+  // The proof file is read before any slot changes. A missing, altered or
+  // inapplicable value must stop recovery rather than drop the proof.
+  std::optional<ValidValue> valid;
+  if (const auto &reference = state.validValue()) {
+    const auto &sets = m_runtime.validatorSetHistory();
+    if (!m_recoveryPath || m_runtime.blockchain().empty() || !sets.hasSet(state.height())) {
+      throw std::runtime_error("Cannot read the persisted consensus valid value.");
+    }
+    valid = ConsensusRecoveryStore::loadValidValue(*m_recoveryPath, state.height(), *reference);
+    if (!valid || valid->block.previousHash() != m_runtime.blockchain().tipHash() ||
+        !valid->verify(sets.setAt(state.height()), m_policy, m_provider)) {
+      throw std::runtime_error("Cannot verify the persisted consensus valid value.");
+    }
+  }
+  m_validValue = std::move(valid);
+  m_validValueReference = state.validValue();
+  m_retainedCandidates.clear();
+  m_latePrevotes.clear();
+  m_certificateAttempts.clear();
   m_lockedBlock = state.lockedBlockHash();
   m_lockedRound = state.lockedRound();
   m_votedPrevote = state.votedPrevote();
@@ -84,6 +106,21 @@ void ConsensusEventLoop::loadFromRecoveryState(
 }
 
 bool ConsensusEventLoop::isRunning() const { return m_runtime.isRunning(); }
+
+std::optional<ValidValue> ConsensusEventLoop::validValueForProposal(
+    std::uint64_t height, std::uint64_t round) const {
+  const auto &chain = m_runtime.blockchain();
+  if (!m_validValue || chain.empty() || height != m_lastProcessedHeight ||
+      m_validValue->block.index() != height || m_validValue->round >= round ||
+      m_validValue->block.previousHash() != chain.tipHash()) {
+    return std::nullopt;
+  }
+  return m_validValue;
+}
+
+const std::optional<ValidValue> &ConsensusEventLoop::validValue() const {
+  return m_validValue;
+}
 
 bool ConsensusEventLoop::observeFinality(const FinalizedBlockRecord &record, std::int64_t now) {
   const auto &chain = m_runtime.blockchain();
@@ -166,14 +203,38 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
 
   // A peer can send a complete QC without relaying the individual votes.
   // Use our own finalization time, never an unsigned clock from gossip.
+  // A decision may certify a body retained from an earlier round.
   if (m_observedFinality) {
+    std::vector<const core::Block *> bodies;
     for (const auto *slot : {&m_pendingCandidate, &m_unvotedCandidate}) {
-      if (*slot && m_observedFinality->matchesBlock((*slot)->block())) {
-        const auto &body = (*slot)->block();
-        if (body.timestamp() <= now || (now > 0 && body.timestamp() - now <= 300)) {
-          tryCandidate(body, m_observedFinality->round(), now, result);
-          return result;
-        }
+      if (*slot) bodies.push_back(&(*slot)->block());
+    }
+    for (const auto &retained : m_retainedCandidates) {
+      bodies.push_back(&retained.second.block());
+    }
+    for (const auto *body : bodies) {
+      if (m_observedFinality->matchesBlock(*body) &&
+          (body->timestamp() <= now || (now > 0 && body->timestamp() - now <= 300))) {
+        tryCandidate(*body, m_observedFinality->round(), now, result);
+        return result;
+      }
+    }
+  }
+
+  // ADR 0015: raise the valid value from a delayed PREVOTE quorum for an
+  // earlier proposal, or from the certificate attached to the current
+  // proposal, which ingress already verified against the frozen set.
+  if (isLocalValidator(validators)) {
+    if (!learnDelayedCertificates(validators, result)) {
+      return result;
+    }
+    if (m_pendingCandidate && m_pendingCandidate->blockIndex() == height &&
+        m_pendingCandidate->round() == round &&
+        m_pendingCandidate->justification().hasUnlockCertificate()) {
+      const auto &proof = m_pendingCandidate->justification().unlockCertificate();
+      if (!learnValidValue(ValidValue{proof.round(), m_pendingCandidate->block(), proof},
+                           result)) {
+        return result;
       }
     }
   }
@@ -263,15 +324,34 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
               .networkParameters()
               .quorumThresholdDenominator());
 
+  // ADR 0015 step 3: only a PREVOTE quorum whose signatures were each
+  // verified becomes the valid value and permits a lock. With a matching
+  // PREVOTE one reservation records the proof, lock and PRECOMMIT intent.
+  // A persisted proof for this round also suffices after a restart.
+  std::optional<ValidValue> learned;
+  if (canVote && prevoteWeight >= requiredWeight &&
+      (!m_validValueReference || m_validValueReference->round < round)) {
+    if (auto certificate = certifyPrevotes(candidate, round, validators)) {
+      learned = ValidValue{round, candidate, std::move(*certificate)};
+    }
+  }
   if (canVote && m_votedPrevote && !m_votedPrecommit) {
-    const bool certified = prevoteWeight >= requiredWeight &&
+    const bool provenValid = learned ||
+        (m_validValueReference && m_validValueReference->round == round &&
+         m_validValueReference->blockHash == blockHash);
+    const bool certified = provenValid &&
         m_persistedPrevote->blockHash() == blockHash &&
         m_persistedPrevote->previousHash() == prevHash;
     if ((certified || precommitTimeout) &&
         !castVote(certified ? target : nullptr, ValidatorVoteDecision::PRECOMMIT,
-                  now, result)) {
+                  now, result, certified && learned ? &*learned : nullptr)) {
       return result;
     }
+  }
+  // Without a matching PREVOTE the proof is still kept for a reproposal.
+  // A value already recorded with the PRECOMMIT makes this a no-op.
+  if (learned && !learnValidValue(*learned, result)) {
+    return result;
   }
 
   if (!tryCandidate(candidate, round, now, result))
@@ -358,6 +438,13 @@ ConsensusTickResult ConsensusEventLoop::drainVotesAndCollect(std::int64_t now) {
           continue;
 
         const VoteCollectResult collected = m_runtime.submitConsensusVote(vote);
+
+        // The pool refuses earlier rounds. A PREVOTE for a retained proposal
+        // can still complete its certificate, but it is never relayed.
+        if (collected.status() == VoteCollectStatus::REJECTED_STALE_ROUND) {
+          admitLatePrevote(vote);
+          continue;
+        }
 
         if (collected.accepted()) {
           result.votesCollected++;
@@ -698,6 +785,11 @@ void ConsensusEventLoop::beginHeight(std::uint64_t height) {
   m_lastProcessedHeight = height;
   m_lockedBlock.reset();
   m_lockedRound = 0;
+  m_validValue.reset();
+  m_validValueReference.reset();
+  m_retainedCandidates.clear();
+  m_latePrevotes.clear();
+  m_certificateAttempts.clear();
   resetRoundVotes();
 }
 
@@ -716,9 +808,11 @@ void ConsensusEventLoop::resetRoundVotes() {
 bool ConsensusEventLoop::advanceRoundIfTimedOut(std::int64_t now,
                                                 ConsensusTickResult &result) {
   const auto previous = recoveryState();
+  const auto endedRound = m_runtime.consensusRoundManager().currentState().round();
   if (!m_runtime.advanceConsensusRoundIfTimedOut(now))
     return false;
 
+  retainCandidate(endedRound);
   resetRoundVotes();
   if (m_recoveryPath) {
     try {
@@ -754,16 +848,225 @@ ConsensusRoundState ConsensusEventLoop::recoveryState() const {
       state.height(), state.round(), state.proposerAddress(),
       state.roundStartedAt(), m_lockedBlock, m_lockedRound,
       m_persistedPrevote.has_value(), m_persistedPrecommit.has_value(),
-      m_persistedPrevote, m_persistedPrecommit);
+      m_persistedPrevote, m_persistedPrecommit, m_validValueReference);
+}
+
+bool ConsensusEventLoop::isLocalValidator(
+    const core::ValidatorRegistry &validators) const {
+  return m_localSigner && validators.isEligibleForConsensus(m_localSigner->address());
+}
+
+std::optional<QuorumCertificate> ConsensusEventLoop::certifyPrevotes(
+    const core::Block &block, std::uint64_t round,
+    const core::ValidatorRegistry &validators) {
+  const VotePool &pool = m_runtime.consensusRoundManager().voteCollector().votePool();
+  std::vector<ValidatorVoteRecord> candidates =
+      pool.votesForBlock(block.index(), block.hash(), round);
+  if (const auto late = m_latePrevotes.find(round); late != m_latePrevotes.end()) {
+    for (const auto &entry : late->second) candidates.push_back(entry.second);
+  }
+  // Only a failed attempt is remembered. A certificate whose use was
+  // deferred by a pending reservation is rebuilt on the next tick.
+  const auto key = std::make_pair(round, block.hash());
+  if (const auto failed = m_certificateAttempts.find(key);
+      candidates.empty() ||
+      (failed != m_certificateAttempts.end() && failed->second == candidates.size())) {
+    return std::nullopt;
+  }
+
+  // Group by authenticated reason like the PRECOMMIT path. Unverifiable or
+  // unauthorized votes are dropped before their weight is counted.
+  std::map<VoteReason, std::vector<ValidatorVoteRecord>> groups;
+  std::map<VoteReason, std::uint64_t> weights;
+  std::set<std::string> counted;
+  for (const auto &vote : candidates) {
+    if (vote.decision() != ValidatorVoteDecision::PREVOTE ||
+        vote.blockIndex() != block.index() || vote.round() != round ||
+        vote.blockHash() != block.hash() || vote.previousHash() != block.previousHash() ||
+        counted.count(vote.validatorAddress()) != 0) {
+      continue;
+    }
+    const auto *entry = validators.entryForAddress(vote.validatorAddress());
+    if (entry == nullptr || !entry->eligibleForConsensus() ||
+        entry->consensusWeight() == 0 ||
+        !validators.verifyValidatorIdentity(vote.validatorAddress(),
+                                            vote.validatorPublicKey()) ||
+        !vote.verify(m_policy, m_provider)) {
+      continue;
+    }
+    counted.insert(vote.validatorAddress());
+    auto &weight = weights[vote.reason()];
+    if (std::numeric_limits<std::uint64_t>::max() - weight < entry->consensusWeight()) {
+      throw std::overflow_error("Prevote weight overflow.");
+    }
+    weight += entry->consensusWeight();
+    groups[vote.reason()].push_back(vote);
+  }
+
+  const auto &network = m_runtime.config().genesisConfig().networkParameters();
+  const auto required = QuorumCertificateBuilder::requiredVotingWeight(
+      validators.totalConsensusWeight(), network.quorumThresholdNumerator(),
+      network.quorumThresholdDenominator());
+  for (const auto &[reason, votes] : groups) {
+    if (weights[reason] < required) continue;
+    const auto built = QuorumCertificateBuilder::buildFromVotes(
+        block.index(), block.hash(), block.previousHash(), round, votes, validators,
+        m_policy, m_provider, network.quorumThresholdNumerator(),
+        network.quorumThresholdDenominator(), ValidatorVoteDecision::PREVOTE);
+    if (built.certified()) {
+      m_certificateAttempts.erase(key);
+      return built.certificate();
+    }
+  }
+  m_certificateAttempts[key] = candidates.size();
+  return std::nullopt;
+}
+
+bool ConsensusEventLoop::learnValidValue(const ValidValue &value,
+                                         ConsensusTickResult &result) {
+  const auto &state = m_runtime.consensusRoundManager().currentState();
+  const auto &chain = m_runtime.blockchain();
+  // A certificate can raise the valid round, never lower or replace it. It
+  // cannot fall below the lock, and at the lock's round it must name it.
+  if ((m_validValueReference && value.round <= m_validValueReference->round) ||
+      (m_lockedBlock && (value.round < m_lockedRound ||
+                         (value.round == m_lockedRound &&
+                          value.block.hash() != *m_lockedBlock))) ||
+      value.round > state.round() || value.block.index() != state.height() ||
+      state.height() != m_lastProcessedHeight || chain.empty() ||
+      value.block.previousHash() != chain.tipHash() || !value.isConsistent()) {
+    return true;
+  }
+
+  ValidValueReference reference;
+  try {
+    if (!m_recoveryPath) {
+      reference = {value.round, value.block.hash(),
+                   ConsensusRecoveryStore::validValueDigest(state.height(), value)};
+    } else {
+      std::optional<storage::HistoryWriteLock> writer;
+      if (m_dataDirectoryConfig) {
+        writer.emplace(m_dataDirectoryConfig->rootPath());
+        requirePublishedTip(m_runtime, *m_dataDirectoryConfig);
+      }
+      const auto previous = recoveryState();
+      if (m_dataDirectoryConfig ||
+          std::filesystem::exists(std::filesystem::symlink_status(*m_recoveryPath))) {
+        std::optional<ConsensusRecoveryStore::VoteIntent> intent;
+        const auto stored = ConsensusRecoveryStore::load(*m_recoveryPath, &intent);
+        if (!stored || stored->serialize() != previous.serialize()) {
+          throw std::runtime_error("Consensus round changed on disk.");
+        }
+        // A reserved vote completes with the state it was reserved under.
+        // The certificate is offered again on a later tick.
+        if (intent) {
+          return true;
+        }
+      }
+      // The proof file is complete before the round state names it.
+      reference = ConsensusRecoveryStore::saveValidValue(*m_recoveryPath, state.height(), value);
+      const auto next = previous.withValidValue(reference);
+      if (!next.isValid() || !ConsensusRecoveryStore::save(*m_recoveryPath, next)) {
+        throw std::runtime_error("Unable to persist the consensus valid value.");
+      }
+      try {
+        ConsensusRecoveryStore::pruneValidValues(*m_recoveryPath, reference.proofDigest);
+      } catch (const std::exception &) {
+        // An unreferenced proof file is removed on a later save or restart.
+      }
+    }
+  } catch (const std::exception &error) {
+    m_runtime.halt();
+    result.errorMessage = std::string("Consensus valid value halted: ") + error.what();
+    return false;
+  }
+  m_validValue = value;
+  m_validValueReference = reference;
+  pruneRetainedCandidates();
+  return true;
+}
+
+bool ConsensusEventLoop::learnDelayedCertificates(
+    const core::ValidatorRegistry &validators, ConsensusTickResult &result) {
+  for (auto it = m_retainedCandidates.rbegin(); it != m_retainedCandidates.rend(); ++it) {
+    const auto round = it->first;
+    if (m_validValueReference && round <= m_validValueReference->round) {
+      break;
+    }
+    if (const auto certificate = certifyPrevotes(it->second.block(), round, validators)) {
+      // Learning prunes the retained map, so copy the body first.
+      const ValidValue value{round, it->second.block(), *certificate};
+      return learnValidValue(value, result);
+    }
+  }
+  return true;
+}
+
+bool ConsensusEventLoop::admitLatePrevote(const ValidatorVoteRecord &vote) {
+  const auto &state = m_runtime.consensusRoundManager().currentState();
+  if (vote.decision() != ValidatorVoteDecision::PREVOTE || vote.isNil() ||
+      vote.blockIndex() != state.height() || vote.blockIndex() != m_lastProcessedHeight ||
+      vote.round() >= state.round() ||
+      (m_validValueReference && vote.round() <= m_validValueReference->round)) {
+    return false;
+  }
+  const auto retained = m_retainedCandidates.find(vote.round());
+  if (retained == m_retainedCandidates.end() ||
+      vote.blockHash() != retained->second.blockHash() ||
+      vote.previousHash() != retained->second.block().previousHash() ||
+      !m_runtime.validatorSetHistory().hasSet(vote.blockIndex())) {
+    return false;
+  }
+  // One PREVOTE per validator and retained round bounds this buffer. A
+  // repeated vote is refused before its signature is verified again.
+  auto &received = m_latePrevotes[vote.round()];
+  const auto &validators = m_runtime.validatorSetHistory().setAt(vote.blockIndex());
+  if (received.count(vote.validatorAddress()) != 0 ||
+      !validators.isEligibleForConsensus(vote.validatorAddress()) ||
+      !validators.verifyValidatorIdentity(vote.validatorAddress(), vote.validatorPublicKey()) ||
+      !vote.verify(m_policy, m_provider)) {
+    return false;
+  }
+  return received.emplace(vote.validatorAddress(), vote).second;
+}
+
+void ConsensusEventLoop::retainCandidate(std::uint64_t round) {
+  if (m_pendingCandidate && m_pendingCandidate->round() == round &&
+      m_pendingCandidate->blockIndex() == m_lastProcessedHeight) {
+    m_retainedCandidates.insert_or_assign(round, *m_pendingCandidate);
+  }
+  pruneRetainedCandidates();
+}
+
+void ConsensusEventLoop::pruneRetainedCandidates() {
+  // Two rounds of bodies cover a certificate that completes just after a
+  // timeout. Older rounds cannot raise the valid value past a newer one.
+  constexpr std::size_t kMaxRetainedRounds = 2;
+  const auto floor = m_validValueReference ? m_validValueReference->round : 0;
+  m_retainedCandidates.erase(m_retainedCandidates.begin(),
+                             m_retainedCandidates.upper_bound(floor));
+  while (m_retainedCandidates.size() > kMaxRetainedRounds) {
+    m_retainedCandidates.erase(m_retainedCandidates.begin());
+  }
+  for (auto it = m_latePrevotes.begin(); it != m_latePrevotes.end();) {
+    it = m_retainedCandidates.count(it->first) != 0 ? std::next(it) : m_latePrevotes.erase(it);
+  }
+  const auto current = m_runtime.consensusRoundManager().currentState().round();
+  for (auto it = m_certificateAttempts.begin(); it != m_certificateAttempts.end();) {
+    const auto round = it->first.first;
+    it = round == current || m_retainedCandidates.count(round) != 0
+             ? std::next(it) : m_certificateAttempts.erase(it);
+  }
 }
 
 bool ConsensusEventLoop::castVote(const core::Block *target,
                                   ValidatorVoteDecision decision,
-                                  std::int64_t now, ConsensusTickResult &result) {
+                                  std::int64_t now, ConsensusTickResult &result,
+                                  const ValidValue *learned) {
   try {
     const auto signedState = signRoundVote(
         m_runtime, m_dataDirectoryConfig, m_recoveryPath, recoveryState(), target,
-        decision, now, *m_localSigner);
+        decision, now, *m_localSigner, learned);
     if (!signedState) {
       // A reservation for a different digest is still binding. Permit
       // finality or a durable round transition, never a competing vote.
@@ -775,6 +1078,12 @@ bool ConsensusEventLoop::castVote(const core::Block *target,
     m_persistedPrecommit = signedState->persistedPrecommit();
     m_votedPrevote = signedState->votedPrevote();
     m_votedPrecommit = signedState->votedPrecommit();
+    if (learned && signedState->validValue() &&
+        signedState->validValue() != m_validValueReference) {
+      m_validValue = *learned;
+      m_validValueReference = signedState->validValue();
+      pruneRetainedCandidates();
+    }
     const bool prevote = decision == ValidatorVoteDecision::PREVOTE;
     const auto &vote = prevote ? *m_persistedPrevote : *m_persistedPrecommit;
     const auto sent = BlockVotingPhase::submitAndBroadcastSignedVote(

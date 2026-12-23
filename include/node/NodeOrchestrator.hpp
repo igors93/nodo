@@ -196,6 +196,11 @@ public:
   std::optional<core::Block>
   produceBlock(std::uint64_t height, std::uint64_t round, std::int64_t now);
 
+  // The consensus loop's valid value for a reproposal at (height, round).
+  // Empty without one, or before consensus starts.
+  std::optional<consensus::ValidValue>
+  validValueForProposal(std::uint64_t height, std::uint64_t round) const;
+
   // ---- Accessors (read-only for monitoring / tests) ---------------------
 
   const NodeRuntime &runtime() const;

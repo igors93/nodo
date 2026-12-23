@@ -4,6 +4,29 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Reproposal of locked and valid values (roadmap 4.1, open)
+
+- Each validator keeps the highest value certified by PREVOTEs at the
+  current height: the block, its round and the PREVOTE certificate. A
+  current-round quorum, a proposal's verified certificate or a quorum
+  that completes late for one of the last two earlier proposals can raise
+  it, never lower it. It never falls below the lock.
+- The round file names the block and certificate in a separate file
+  named by its SHA-256. With a matching PREVOTE, one reservation records
+  the certificate, the lock and the PRECOMMIT intent. A restart verifies
+  the file against the frozen set and refuses a missing or altered one. A
+  round without a valid value keeps its V2 bytes.
+- The scheduled proposer signs its valid value again with the certificate
+  attached (`BlockProposalPhase::proposeRound`). `NodeDaemon` builds a
+  fresh block only without one. Proposer and recipient switch locks only
+  for `lockedRound < validRound < proposalRound`.
+- Locks, local PRECOMMITs and valid values count only individually
+  verified PREVOTEs, even under the development policy.
+- [Reproposal tests](tests/consensus/ConsensusReproposalTests.cpp) run
+  four durable event loops through lost PRECOMMITs, a delayed PREVOTE,
+  refused same-round certificates, forged PREVOTEs, a new proposer and a
+  restart to one decision. The item stays open on 4.2 and 4.13.
+
 ### Persistent restricted principal and funding obligations (roadmap 3.22)
 
 - The 2.15 funding books now live in committed DomainTree tables. These

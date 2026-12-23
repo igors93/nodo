@@ -62,7 +62,8 @@ std::optional<ConsensusRoundState> signLocked(
     const node::NodeRuntime &runtime, const std::optional<std::filesystem::path> &path,
     const ConsensusRoundState &prior, const core::Block *target,
     ValidatorVoteDecision decision, std::int64_t now, const crypto::Signer &signer,
-    const std::optional<ConsensusRecoveryStore::VoteIntent> &pending) {
+    const std::optional<ConsensusRecoveryStore::VoteIntent> &pending,
+    const ValidValue *learned) {
   const auto step = prior.votedPrevote() ? ValidatorVoteDecision::PRECOMMIT
                                          : ValidatorVoteDecision::PREVOTE;
   if (!sameRound(prior, runtime) || prior.votedPrecommit() || decision != step ||
@@ -95,9 +96,22 @@ std::optional<ConsensusRoundState> signLocked(
   }
   const auto lock = precommit && target ? request.blockHash : prior.lockedBlockHash();
   const auto lockRound = precommit && target ? prior.round() : prior.lockedRound();
+  auto valid = prior.validValue();
+  if (learned) {
+    if (!precommit || !target || learned->round != prior.round() ||
+        learned->block.hash() != target->hash() || !learned->isConsistent()) {
+      throw std::runtime_error("Valid value does not match the PRECOMMIT.");
+    }
+    // The proof file is complete before the reservation names it.
+    valid = path ? ConsensusRecoveryStore::saveValidValue(*path, prior.height(), *learned)
+                 : ValidValueReference{learned->round, target->hash(),
+                                       ConsensusRecoveryStore::validValueDigest(
+                                           prior.height(), *learned)};
+  }
   const ConsensusRoundState reserved(
       prior.height(), prior.round(), prior.proposerAddress(), prior.roundStartedAt(),
-      lock, lockRound, prior.votedPrevote(), false, prior.persistedPrevote());
+      lock, lockRound, prior.votedPrevote(), false, prior.persistedPrevote(),
+      std::nullopt, valid);
   if (path && !ConsensusRecoveryStore::reserve(*path, reserved, {digest, timestamp})) {
     throw std::runtime_error("Cannot persist vote intent. Signing stopped.");
   }
@@ -112,10 +126,17 @@ std::optional<ConsensusRoundState> signLocked(
       prior.height(), prior.round(), prior.proposerAddress(), prior.roundStartedAt(),
       lock, lockRound, true, precommit,
       precommit ? prior.persistedPrevote() : std::optional(vote),
-      precommit ? std::optional(vote) : std::nullopt);
+      precommit ? std::optional(vote) : std::nullopt, valid);
   if (!completed.isValid() || crypto::sha256(vote.signingPayload()) != digest ||
       (path && !ConsensusRecoveryStore::save(*path, completed))) {
     throw std::runtime_error("Cannot persist the reserved vote. Signing stopped.");
+  }
+  if (path && learned) {
+    try {
+      ConsensusRecoveryStore::pruneValidValues(*path, valid->proofDigest);
+    } catch (const std::exception &) {
+      // An unreferenced proof file is removed on a later save or restart.
+    }
   }
   return completed;
 }
@@ -126,7 +147,8 @@ std::optional<ConsensusRoundState> signRoundVote(
     node::NodeRuntime &runtime, const node::NodeDataDirectoryConfig *directory,
     const std::optional<std::filesystem::path> &path,
     const ConsensusRoundState &expected, const core::Block *target,
-    ValidatorVoteDecision decision, std::int64_t now, const crypto::Signer &signer) {
+    ValidatorVoteDecision decision, std::int64_t now, const crypto::Signer &signer,
+    const ValidValue *learned) {
   // Peer input is rejected before reserving a slot. It cannot cause a
   // persistence halt by failing the capacity or commitment checks.
   if (target) requireSignableBlock(runtime, *target);
@@ -149,7 +171,8 @@ std::optional<ConsensusRoundState> signRoundVote(
         throw std::runtime_error("Persisted vote slots changed. Restart before signing.");
       }
     }
-    return signLocked(runtime, path, expected, target, decision, now, signer, pending);
+    return signLocked(runtime, path, expected, target, decision, now, signer, pending,
+                      learned);
   } catch (...) {
     runtime.halt();
     throw;
@@ -192,7 +215,8 @@ ValidatorVoteRecord signLocalFinalityVote(
         }
         continue;
       }
-      state = signLocked(runtime, path, *state, &target, decision, now, signer, pending);
+      state = signLocked(runtime, path, *state, &target, decision, now, signer, pending,
+                         nullptr);
       if (!state) {
         throw std::runtime_error("A different vote is reserved for this round.");
       }

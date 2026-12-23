@@ -159,7 +159,8 @@ the active store follow that selection.
 | `storage_schema.nodo`, `genesis.nodo`, `manifest.nodo` | Created at initialization. The manifest pins network, chain ID, protocol, genesis ID, latest height, block hash, state root, counts and timestamps. |
 | `peers/local_peer.nodo`, `G/runtime/runtime_snapshot.nodo` | Peer metadata and a runtime summary. Replay starts at the authenticated base selected by the manifest. |
 | `peers/peer_exchange_candidates.conf` | Cached candidates accepted by the peer exchange service. |
-| `G/runtime/consensus_round.nodo` | Initial consensus round and subsequent recovery state. |
+| `G/runtime/consensus_round.nodo` | Initial consensus round and subsequent recovery state. The V3 format adds a valid-value reference. A round without one keeps its V2 bytes. |
+| `G/runtime/consensus_round.nodo.valid-<sha256>` | Block and PREVOTE certificate of the current valid value, named by the SHA-256 of the file. Written before the round file names it. Unreferenced files are removed by a later save or at startup. |
 | `runtime/certified_alarm.nodo`, `runtime/certified_alarm.guard` | Active [certified block evidence](#certified-execution-barrier). Preserve both files for investigation. |
 | `runtime/certified_alarm.<alarmId>.resolved` | Archived evidence after verified reconciliation. |
 | `keys/key_<id>.nodo`, `keys/index.nodo` | Local key files and index created separately from initialization. |
@@ -545,7 +546,9 @@ The loader applies a recovered round only at the working height.
 [NodeOrchestrator](../../src/node/NodeOrchestrator.cpp) additionally requires
 readable consensus recovery state. It can replace an older round only if
 its height is already finalized. It checks the round, start time and
-scheduled proposer before restoring locks and votes. A successful offline
+scheduled proposer before restoring locks and votes. A named valid value
+also requires its proof file, whose block must extend the tip and whose
+certificate must verify against the frozen set. A successful offline
 load alone does not establish readiness to sign.
 
 ## Block and transaction indexes

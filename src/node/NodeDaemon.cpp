@@ -347,34 +347,33 @@ void NodeDaemon::maybeProposeBlock(std::int64_t now) {
       m_lastProposalAttemptRound = {height, round};
       m_lastProposalAttemptAt = now;
 
-      std::optional<core::Block> candidateOpt =
-          m_orchestrator.produceBlock(height, round, now);
+      // ADR 0015: a valid value from an earlier round of this height is
+      // signed again with its PREVOTE certificate. Only without one does
+      // the node build a fresh block.
+      const auto &directory = m_config.orchestratorConfig.dataDirectory();
+      const consensus::BlockProposalResult proposal =
+          consensus::BlockProposalPhase::proposeRound(
+              runtime, m_orchestrator.validValueForProposal(height, round),
+              [&] { return m_orchestrator.produceBlock(height, round, now); },
+              m_localSigner->address(), round, now, *m_localSigner,
+              m_orchestrator.mutableTcpRuntime().gossipMesh(), m_provider, &directory);
 
-      if (candidateOpt.has_value()) {
-        const auto &directory = m_config.orchestratorConfig.dataDirectory();
-        consensus::BlockProposalResult proposal =
-            consensus::BlockProposalPhase::propose(
-                runtime, *candidateOpt, m_localSigner->address(), round, now,
-                *m_localSigner, m_orchestrator.mutableTcpRuntime().gossipMesh(),
-                m_provider, consensus::ProposalJustification::none(), &directory);
+      if (proposal.recoveryRequired()) {
+        runtime.halt();
+        utils::log(utils::LogLevel::ERR, "NodeDaemon")
+            << "Proposal signing halted until recovery. " << proposal.reason() << std::endl;
+        return;
+      }
 
-        if (proposal.recoveryRequired()) {
-          runtime.halt();
-          utils::log(utils::LogLevel::ERR, "NodeDaemon")
-              << "Proposal signing halted until recovery. " << proposal.reason() << std::endl;
-          return;
-        }
+      if (proposal.proposed()) {
+        m_lastProposedRound = {height, round};
 
-        if (proposal.proposed()) {
-          m_lastProposedRound = {height, round};
-
-          // BlockProposalPhase::propose() already broadcasts to every peer.
-          // Only inject the proposal locally here; broadcasting it again
-          // doubled normal consensus traffic and consumed peer-rate budgets.
-          m_orchestrator.gossipInjectLoopback(
-              p2p::NetworkMessageType::BLOCK_PROPOSAL,
-              proposal.serializedProposal(), now);
-        }
+        // BlockProposalPhase::propose() already broadcasts to every peer.
+        // Only inject the proposal locally here; broadcasting it again
+        // doubled normal consensus traffic and consumed peer-rate budgets.
+        m_orchestrator.gossipInjectLoopback(
+            p2p::NetworkMessageType::BLOCK_PROPOSAL,
+            proposal.serializedProposal(), now);
       }
     }
   }

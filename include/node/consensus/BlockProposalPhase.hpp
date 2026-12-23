@@ -2,12 +2,15 @@
 #define NODO_CONSENSUS_BLOCK_PROPOSAL_PHASE_HPP
 
 #include "consensus/ProposalJustification.hpp"
+#include "consensus/ValidValue.hpp"
 #include "core/Block.hpp"
 #include "crypto/SignatureProvider.hpp"
 #include "crypto/Signer.hpp"
 #include "p2p/GossipMesh.hpp"
 
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -77,6 +80,22 @@ public:
           const ProposalJustification &justification =
               ProposalJustification::none(),
           const node::NodeDataDirectoryConfig *directory = nullptr);
+
+  /*
+   * The scheduled proposer's choice under ADR 0015. With a valid value from
+   * an earlier round of this height, sign that same block again and attach
+   * its PREVOTE certificate. Only without one call `produce` for a fresh
+   * block. A durable lock on another block is left only for a certificate
+   * strictly newer than the lock and older than `round`.
+   */
+  static BlockProposalResult
+  proposeRound(const node::NodeRuntime &runtime,
+               const std::optional<ValidValue> &validValue,
+               const std::function<std::optional<core::Block>()> &produce,
+               const std::string &proposerAddress, std::uint64_t round,
+               std::int64_t proposedAt, const crypto::Signer &signer,
+               p2p::GossipMesh &gossip, const crypto::SignatureProvider &provider,
+               const node::NodeDataDirectoryConfig *directory = nullptr);
 };
 
 } // namespace nodo::consensus

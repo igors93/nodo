@@ -1,6 +1,7 @@
 #pragma once
 
 #include "consensus/ConsensusRoundManager.hpp"
+#include "consensus/ValidValue.hpp"
 #include "crypto/Signer.hpp"
 
 #include <filesystem>
@@ -25,11 +26,15 @@ void requirePublishedTip(const node::NodeRuntime &runtime,
 // Persist a reservation for this exact digest, then the resulting vote, lock
 // and round before returning it to the pool. Null means an interrupted request
 // reserved a different digest. Only another round can select a new target.
+// `learned` is the PREVOTE quorum behind a PRECOMMIT for the same block and
+// round. Its proof file is written first, and the reservation records it
+// with the lock and intent in one replacement (ADR 0015).
 std::optional<ConsensusRoundState> signRoundVote(
     node::NodeRuntime &runtime, const node::NodeDataDirectoryConfig *directory,
     const std::optional<std::filesystem::path> &path,
     const ConsensusRoundState &expected, const core::Block *target,
-    ValidatorVoteDecision decision, std::int64_t now, const crypto::Signer &signer);
+    ValidatorVoteDecision decision, std::int64_t now, const crypto::Signer &signer,
+    const ValidValue *learned = nullptr);
 
 // The single-validator CLI uses the same two durable vote slots as the daemon.
 ValidatorVoteRecord signLocalFinalityVote(

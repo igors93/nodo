@@ -49,9 +49,35 @@ proposal of its signer for equivocation.
 To switch a lock the runtime additionally calls
 `ProposalJustification::permitsUnlock`. The certificate round must be
 strictly above the lock and below the proposal round, as in
-[ADR 0015](../spec/adr-0015-consensus-formal-model.md).
-Ordinary daemon production builds a fresh candidate without a valid-value
-re-proposal path. See roadmap 4.1.
+[ADR 0015](../spec/adr-0015-consensus-formal-model.md). A certificate
+from the lock's own round or from the proposal's round never unlocks.
+
+### Valid values and reproposals
+
+Each validator keeps the highest value it has seen certified by PREVOTEs
+at the current height: the complete block, its round and the PREVOTE
+certificate. Three sources can raise it, and none can lower it:
+
+- a PREVOTE quorum for the current proposal;
+- the verified certificate attached to the current proposal;
+- a PREVOTE quorum that completes after the node left the round of an
+  earlier proposal. The loop keeps the last two such proposals and their
+  late PREVOTEs. The pool still refuses earlier rounds, and late votes are
+  never relayed.
+
+The valid round never falls below the lock. At the lock's round it must
+name the locked block. Only individually verified signatures from the
+frozen set count toward the certificate. When the validator holds a
+matching PREVOTE, one reservation records the certificate, the lock and
+the PRECOMMIT intent.
+
+The scheduled proposer signs its valid value again with the certificate
+attached, through `BlockProposalPhase::proposeRound`. A runtime block has
+no round field, so its ID does not change. `NodeDaemon` builds a fresh
+block only when there is no valid value. A proposer locked on a different
+block can sign the valid value only when the certificate is newer than
+its lock. A fresh proposal is still tracked in memory, so a restart
+within the same round can sign a different block. See roadmap 4.3.
 
 ## Quorum rule
 
@@ -59,10 +85,12 @@ For positive total eligible weight `W` at the height, the threshold is
 `floor(2W/3)+1`. Exactly two thirds is insufficient. The configuration
 requires numerator 2 and denominator 3. See [ADR 0002](../spec/adr-0002-fault-model-and-quorum.md).
 
-The loop sums PREVOTE weight and can lock and sign PRECOMMIT on reaching
-quorum. Under the active development policy `VotePool` skips cryptographic
-verification on admission. This can affect relay and locking before
-finality checks. The [finalization path](blocks-and-finalization.md)
+Under the active development policy `VotePool` skips cryptographic
+verification on admission, so unverified votes can still be stored,
+relayed and compared for conflicts (roadmap 4.13). Pooled PREVOTE weight
+only triggers the check. Before the loop locks, signs a PRECOMMIT or
+records a valid value, it verifies each PREVOTE against the frozen set and
+builds a PREVOTE certificate. The [finalization path](blocks-and-finalization.md)
 verifies PRECOMMIT signatures and historical identities when building a
 QC. A PREVOTE certificate cannot finalize a block. The [BLS certificate
 format](../crypto/cryptography.md#bls-aggregate-quorum-certificates) includes
@@ -105,6 +133,10 @@ The daemon checks the stored consensus round against the working height,
 round, proposer and start time after replay. For a stale round at an
 already finalized height it can save the current state instead.
 The loop restores locks and signed votes and can rebroadcast matching votes.
+The round file names the valid value's proof file. Restart reads that
+exact file and requires its block to extend the tip and its certificate to
+verify against the frozen set. A missing, altered or inapplicable file
+stops startup.
 Normal non-nil votes are saved before broadcast when recovery is configured.
 Nil votes now sign the specific PREVOTE or PRECOMMIT step with absent block
 and parent IDs. The vote pool indexes each step separately. Current evidence

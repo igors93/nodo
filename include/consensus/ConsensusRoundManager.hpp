@@ -13,6 +13,21 @@
 
 namespace nodo::consensus {
 
+/*
+ * The highest value this validator has seen certified by a PREVOTE quorum
+ * at the current height (ADR 0015). The block body and certificate are too
+ * large for the round file. ConsensusRecoveryStore keeps them in a separate
+ * file named by proofDigest, the SHA-256 of that file.
+ */
+struct ValidValueReference {
+  std::uint64_t round = 0;
+  crypto::Hash256 blockHash;
+  crypto::Hash256 proofDigest;
+
+  friend bool operator==(const ValidValueReference &,
+                         const ValidValueReference &) = default;
+};
+
 class ConsensusRoundState {
 public:
   ConsensusRoundState();
@@ -24,7 +39,8 @@ public:
       std::uint64_t lockedRound = 0, bool votedPrevote = false,
       bool votedPrecommit = false,
       std::optional<ValidatorVoteRecord> persistedPrevote = std::nullopt,
-      std::optional<ValidatorVoteRecord> persistedPrecommit = std::nullopt);
+      std::optional<ValidatorVoteRecord> persistedPrecommit = std::nullopt,
+      std::optional<ValidValueReference> validValue = std::nullopt);
 
   std::uint64_t height() const;
   std::uint64_t round() const;
@@ -37,6 +53,10 @@ public:
   bool votedPrecommit() const;
   const std::optional<ValidatorVoteRecord> &persistedPrevote() const;
   const std::optional<ValidatorVoteRecord> &persistedPrecommit() const;
+  // Never older than the lock. At the lock's round it names the locked block.
+  const std::optional<ValidValueReference> &validValue() const;
+  ConsensusRoundState
+  withValidValue(std::optional<ValidValueReference> validValue) const;
 
   bool isValid() const;
   std::string serialize() const;
@@ -53,6 +73,7 @@ private:
   bool m_votedPrecommit;
   std::optional<ValidatorVoteRecord> m_persistedPrevote;
   std::optional<ValidatorVoteRecord> m_persistedPrecommit;
+  std::optional<ValidValueReference> m_validValue;
 };
 
 /*
