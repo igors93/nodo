@@ -104,6 +104,30 @@ QC. A PREVOTE certificate cannot finalize a block. The [BLS certificate
 format](../crypto/cryptography.md#bls-aggregate-quorum-certificates) includes
 the signer bitmap and vote timestamps.
 
+### Round steps and nil quorums
+
+With default settings a round has a 3-second proposal timeout, a
+3-second prevote timeout and a 9-second round limit. A validator without a
+safe proposal signs a nil PREVOTE at the proposal timeout. After its own
+PREVOTE, a quorum of nil PREVOTEs for the round makes it sign a nil
+PRECOMMIT at once. Otherwise it signs one at the prevote timeout. A nil
+PRECOMMIT keeps any lock.
+
+The first time the loop sees a quorum of PRECOMMITs of any value for the
+round, nil included, it starts the 3-second precommit timeout. If the
+height is not decided when it expires, the round ends. The round limit
+still ends any round, so a late quorum never extends it. Both rules count
+only signatures verified individually against the frozen set, each
+validator once. The development pool's unverified admission cannot
+trigger them. The quorum time is not persisted. After a restart only
+votes received again count, and the round limit applies.
+
+Nil votes are saved before broadcast and relayed like other votes. In a
+line of four daemons the nil votes reach the far end only through relays,
+and the nil round ends at its precommit timeout. Timeouts still use whole
+seconds and do not grow per round (roadmap 4.6). Rounds still advance on
+each node's own clock (roadmap 4.5).
+
 ## Validator weights
 
 `ValidatorSetHistory::setAt(height)` selects the frozen voting registry.
@@ -120,7 +144,8 @@ for the development windows and remaining accountability gaps and
 
 ## Consensus time
 
-The daemon uses second-resolution timestamps and fixed round timeouts.
+The daemon uses second-resolution timestamps and fixed round timeouts. A
+PRECOMMIT quorum can end a round before its limit.
 The finalized record must match its block, including PRECOMMIT times no
 earlier than the block timestamp. The reference `BftTime` calculation
 from [ADR 0006](../spec/adr-0006-bft-time.md) uses a historical-weight

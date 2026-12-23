@@ -292,6 +292,8 @@ public:
   submitConsensusVote(const consensus::ValidatorVoteRecord &vote);
 
   bool advanceConsensusRoundIfTimedOut(std::int64_t now);
+  // Start the next round now, as after a PRECOMMIT quorum's timeout.
+  bool advanceConsensusRound(std::int64_t now);
 
   p2p::PeerMessage localChainSummaryMessage(const std::string &toPeerId,
                                             std::int64_t createdAt) const;

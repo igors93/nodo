@@ -4,6 +4,21 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Nil quorums and the precommit timeout (roadmap 4.4)
+
+- After its own PREVOTE, a validator that sees a quorum of nil PREVOTEs
+  signs a nil PRECOMMIT at once instead of at the prevote timeout. A nil
+  PRECOMMIT keeps any lock.
+- The first quorum of PRECOMMITs of any value starts the precommit timeout.
+  If the height is not decided when it expires, the round ends before its
+  fixed limit. The limit still ends every round.
+- Both rules count only individually verified signatures from the frozen
+  set, once per validator (`VotePool::votesForRound`).
+- Added [event loop](tests/consensus/NilQuorumTests.cpp) and
+  [daemon tests](tests/node/NilQuorumDaemonTests.cpp): rounds without a
+  proposal, relays along a line, forged and mixed votes, late quorums and a
+  restart, through to a decided block.
+
 ### Signer fencing across local and remote signers (roadmap 4.3)
 
 - Added `SigningGuard`, the double-sign guard of one validator key. Each

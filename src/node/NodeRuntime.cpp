@@ -21,6 +21,7 @@
 #include "node/ValidatorLifecycle.hpp"
 #include "storage/PersistentChainStore.hpp"
 
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -844,6 +845,20 @@ bool NodeRuntime::advanceConsensusRoundIfTimedOut(std::int64_t now) {
       now - m_consensusRoundManager.currentState().roundStartedAt();
 
   if (elapsedSecs < static_cast<std::int64_t>(phaseTimeoutSecs)) {
+    return false;
+  }
+  return advanceConsensusRound(now);
+}
+
+bool NodeRuntime::advanceConsensusRound(std::int64_t now) {
+  const auto &params = m_config.genesisConfig().networkParameters();
+  const std::uint64_t phaseTimeoutSecs =
+      (params.proposalTimeoutMs() + params.prevoteTimeoutMs() +
+       params.precommitTimeoutMs()) /
+      1000;
+  if (now <= 0 ||
+      m_consensusRoundManager.currentState().round() ==
+          std::numeric_limits<std::uint64_t>::max()) {
     return false;
   }
 

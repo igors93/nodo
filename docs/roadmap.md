@@ -1891,9 +1891,30 @@ phase gate. Each unresolved contradiction below blocks that gate.
   fails a test. Guards in separate files on separate hosts cannot fence
   each other. The authenticated remote service remains in 8.1.
 
-- [ ] **4.4 · High · Complete nil quorum handling.**
+- [x] **4.4 · High · Complete nil quorum handling.**
   Item 3.6 persists and broadcasts nil votes even without a candidate.
   Verify relay across peers and implement the rules "2/3+ PREVOTEs for nil → PRECOMMIT nil" and "2/3+ PRECOMMITs for anything → start the precommit timeout".
+
+  *Completed:* after its own PREVOTE, a validator that sees a quorum of
+  nil PREVOTEs in its round signs a nil PRECOMMIT at once, keeping any
+  lock. The first quorum of PRECOMMITs of any value, nil included, starts
+  the precommit timeout, which ends the round unless the height is decided.
+  The fixed round limit still ends every round. Both rules count only
+  signatures verified individually against the frozen set, each validator
+  once, through `VotePool::votesForRound`.
+
+  [Event loop tests](../tests/consensus/NilQuorumTests.cpp) end a round
+  without a proposal at its precommit timeout and decide in the next one.
+  A validator signs no PRECOMMIT before its own PREVOTE, and locked
+  validators keep their locks. Forged votes trigger neither rule, mixed
+  PRECOMMIT values start the timeout and a late quorum keeps the round
+  limit. [Daemon tests](../tests/node/NilQuorumDaemonTests.cpp) carry nil
+  votes along a line of four validators by relay, end the round at its
+  precommit timeout and decide round two. A validator restarted after its
+  nil votes restores them, signs nothing new, keeps the fixed timer and
+  then finalizes the same block. Removing either rule, counting unverified
+  votes or counting nil PRECOMMITs only fails a test. Timeouts stay fixed
+  and whole-second (4.6), and rounds advance on each node's clock (4.5).
 
 - [ ] **4.5 · High · No round synchronization.**
   Proposals are accepted only for the current or next round (`processBlockProposals`), and rounds advance only on each node's own timer since `roundStartedAt`. There is no "skip to round r after f+1 messages of round r" rule, so validators whose rounds drift apart may never vote in the same round.

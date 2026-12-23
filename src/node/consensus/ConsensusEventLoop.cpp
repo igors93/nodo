@@ -273,12 +273,29 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
     }
   }
 
+  const std::uint64_t totalVotingWeight = validators.totalConsensusWeight();
+  if (totalVotingWeight == 0) {
+    result.errorMessage = "No weighted validators are available for consensus.";
+    return result;
+  }
+  const std::uint64_t requiredWeight = QuorumCertificateBuilder::requiredVotingWeight(
+      totalVotingWeight, params.quorumThresholdNumerator(),
+      params.quorumThresholdDenominator());
+
+  // Roadmap 4.4: after its own PREVOTE, a validator that sees a quorum of
+  // verified nil PREVOTEs signs a nil PRECOMMIT without waiting for the
+  // timeout. A nil PRECOMMIT keeps any lock.
+  const bool nilQuorum = canVote && m_votedPrevote && !m_votedPrecommit &&
+      verifiedRoundWeight(round, ValidatorVoteDecision::PREVOTE, true, validators) >=
+          requiredWeight;
+
   if (!target) {
-    if (canVote && m_votedPrevote && !m_votedPrecommit && precommitTimeout &&
+    if (canVote && m_votedPrevote && !m_votedPrecommit && (precommitTimeout || nilQuorum) &&
         !castVote(nullptr, ValidatorVoteDecision::PRECOMMIT, now, result)) {
       return result;
     }
-    advanceRoundIfTimedOut(now, result);
+    advanceRoundIfTimedOut(now, result,
+                           precommitQuorumExpired(now, round, validators, requiredWeight));
     return result;
   }
 
@@ -307,23 +324,6 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
     }
   }
 
-  const std::uint64_t totalVotingWeight = validators.totalConsensusWeight();
-  if (totalVotingWeight == 0) {
-    result.errorMessage = "No weighted validators are available for consensus.";
-    return result;
-  }
-  const std::uint64_t requiredWeight =
-      QuorumCertificateBuilder::requiredVotingWeight(
-          totalVotingWeight,
-          m_runtime.config()
-              .genesisConfig()
-              .networkParameters()
-              .quorumThresholdNumerator(),
-          m_runtime.config()
-              .genesisConfig()
-              .networkParameters()
-              .quorumThresholdDenominator());
-
   // ADR 0015 step 3: only a PREVOTE quorum whose signatures were each
   // verified becomes the valid value and permits a lock. With a matching
   // PREVOTE one reservation records the proof, lock and PRECOMMIT intent.
@@ -342,7 +342,7 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
     const bool certified = provenValid &&
         m_persistedPrevote->blockHash() == blockHash &&
         m_persistedPrevote->previousHash() == prevHash;
-    if ((certified || precommitTimeout) &&
+    if ((certified || precommitTimeout || nilQuorum) &&
         !castVote(certified ? target : nullptr, ValidatorVoteDecision::PRECOMMIT,
                   now, result, certified && learned ? &*learned : nullptr)) {
       return result;
@@ -355,7 +355,8 @@ ConsensusTickResult ConsensusEventLoop::tick(std::int64_t now) {
   }
 
   if (!tryCandidate(candidate, round, now, result))
-    advanceRoundIfTimedOut(now, result);
+    advanceRoundIfTimedOut(now, result,
+                           precommitQuorumExpired(now, round, validators, requiredWeight));
   return result;
 }
 
@@ -790,6 +791,7 @@ void ConsensusEventLoop::beginHeight(std::uint64_t height) {
   m_retainedCandidates.clear();
   m_latePrevotes.clear();
   m_certificateAttempts.clear();
+  m_voteChecks.clear();
   resetRoundVotes();
 }
 
@@ -801,15 +803,17 @@ void ConsensusEventLoop::resetRoundVotes() {
   m_rebroadcastedPrevote = false;
   m_rebroadcastedPrecommit = false;
   m_producedThisRound = false;
+  m_precommitQuorumAt.reset();
   m_pendingCandidate.reset();
   m_unvotedCandidate.reset();
 }
 
 bool ConsensusEventLoop::advanceRoundIfTimedOut(std::int64_t now,
-                                                ConsensusTickResult &result) {
+                                                ConsensusTickResult &result, bool force) {
   const auto previous = recoveryState();
   const auto endedRound = m_runtime.consensusRoundManager().currentState().round();
-  if (!m_runtime.advanceConsensusRoundIfTimedOut(now))
+  if (!(force ? m_runtime.advanceConsensusRound(now)
+              : m_runtime.advanceConsensusRoundIfTimedOut(now)))
     return false;
 
   retainCandidate(endedRound);
@@ -849,6 +853,56 @@ ConsensusRoundState ConsensusEventLoop::recoveryState() const {
       state.roundStartedAt(), m_lockedBlock, m_lockedRound,
       m_persistedPrevote.has_value(), m_persistedPrecommit.has_value(),
       m_persistedPrevote, m_persistedPrecommit, m_validValueReference);
+}
+
+bool ConsensusEventLoop::verifiedVote(const ValidatorVoteRecord &vote) {
+  const auto key = crypto::sha256(vote.encode());
+  if (const auto known = m_voteChecks.find(key); known != m_voteChecks.end()) {
+    return known->second;
+  }
+  const bool valid = vote.verify(m_policy, m_provider);
+  m_voteChecks.emplace(key, valid);
+  return valid;
+}
+
+std::uint64_t ConsensusEventLoop::verifiedRoundWeight(
+    std::uint64_t round, ValidatorVoteDecision step, bool nilOnly,
+    const core::ValidatorRegistry &validators) {
+  const VotePool &pool = m_runtime.consensusRoundManager().voteCollector().votePool();
+  std::uint64_t weight = 0;
+  std::set<std::string> counted;
+  for (const auto &vote : pool.votesForRound(m_lastProcessedHeight, round, step)) {
+    if ((nilOnly && !vote.isNil()) || counted.count(vote.validatorAddress()) != 0) {
+      continue;
+    }
+    const auto *entry = validators.entryForAddress(vote.validatorAddress());
+    if (entry == nullptr || !entry->eligibleForConsensus() ||
+        entry->consensusWeight() == 0 ||
+        !validators.verifyValidatorIdentity(vote.validatorAddress(),
+                                            vote.validatorPublicKey()) ||
+        !verifiedVote(vote)) {
+      continue;
+    }
+    counted.insert(vote.validatorAddress());
+    if (std::numeric_limits<std::uint64_t>::max() - weight < entry->consensusWeight()) {
+      throw std::overflow_error("Vote weight overflow.");
+    }
+    weight += entry->consensusWeight();
+  }
+  return weight;
+}
+
+bool ConsensusEventLoop::precommitQuorumExpired(std::int64_t now, std::uint64_t round,
+                                                const core::ValidatorRegistry &validators,
+                                                std::uint64_t requiredWeight) {
+  if (!m_precommitQuorumAt &&
+      verifiedRoundWeight(round, ValidatorVoteDecision::PRECOMMIT, false, validators) >=
+          requiredWeight) {
+    m_precommitQuorumAt = now;
+  }
+  const auto &params = m_runtime.config().genesisConfig().networkParameters();
+  const auto timeout = static_cast<std::int64_t>((params.precommitTimeoutMs() + 999ULL) / 1000);
+  return m_precommitQuorumAt && now - *m_precommitQuorumAt >= timeout;
 }
 
 bool ConsensusEventLoop::isLocalValidator(

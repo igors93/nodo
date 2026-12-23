@@ -115,6 +115,15 @@ public:
         std::uint64_t round
     ) const;
 
+    // Every pooled vote of one step in one round, whatever its target. The
+    // pool keeps one vote per validator and step, so each signer appears
+    // at most once. Signatures are not checked here.
+    std::vector<ValidatorVoteRecord> votesForRound(
+        std::uint64_t blockIndex,
+        std::uint64_t round,
+        ValidatorVoteDecision decision
+    ) const;
+
     std::size_t voteCountForBlock(
         std::uint64_t blockIndex,
         const VoteBlockHash& blockHash,

@@ -181,6 +181,29 @@ public:
     });
   }
 
+  // A line 0-1-2-3: each daemon dials only its predecessor, so a message
+  // reaches the far end only through relays.
+  void connectLine(std::int64_t now) {
+    for (std::size_t index = 1; index < kValidators; ++index) {
+      auto &dialer = mutableAt(index);
+      const std::lock_guard<std::mutex> lock(dialer.runtimeMutex());
+      dialer.registerBootstrapPeer(
+          p2p::PeerMetadata(m_cluster[index - 1].nodeId(),
+                            (*this)[index - 1].tcpRuntime().transport().localEndpoint(),
+                            crypto::Hash256(), now, now, 0, false),
+          now);
+    }
+    drive(now, [&] {
+      for (std::size_t index = 1; index < kValidators; ++index) {
+        if (!(*this)[index].tcpRuntime().hasAuthenticatedSession(m_cluster[index - 1].nodeId()) ||
+            !(*this)[index - 1].tcpRuntime().hasAuthenticatedSession(m_cluster[index].nodeId())) {
+          return false;
+        }
+      }
+      return true;
+    }, [] { return std::string("The daemons did not form a line"); });
+  }
+
   // Drive the daemons past the round timeout and expect one decision.
   void decide(std::int64_t now, const crypto::Hash256 &expected, std::uint64_t round) {
     require(decideAny(now, round) == expected, "The daemons decided another block");

@@ -254,6 +254,12 @@ private:
   // Authenticated PREVOTEs for those proposals that arrived after this node
   // left their round. The pool rejects them as stale.
   std::map<std::uint64_t, std::map<std::string, ValidatorVoteRecord>> m_latePrevotes;
+  // Roadmap 4.4: when a PRECOMMIT quorum of any value was first seen in the
+  // current round. The round ends one precommit timeout later.
+  std::optional<std::int64_t> m_precommitQuorumAt;
+  // Signature checks of pooled votes at this height, by vote bytes.
+  std::map<crypto::Hash256, bool> m_voteChecks;
+
   // Vote counts already tried for each round and block, so the same
   // signatures are not verified again on every tick.
   std::map<std::pair<std::uint64_t, crypto::Hash256>, std::size_t> m_certificateAttempts;
@@ -305,7 +311,20 @@ private:
 
   // Advance a timed-out round even when no proposal was received. Any
   // candidate from the expired round is discarded before the next proposer.
-  bool advanceRoundIfTimedOut(std::int64_t now, ConsensusTickResult &result);
+  // `force` ends the round now, as after a PRECOMMIT quorum's timeout.
+  bool advanceRoundIfTimedOut(std::int64_t now, ConsensusTickResult &result,
+                              bool force = false);
+
+  // Weight of the individually verified votes of one step in one round,
+  // each authorized validator counted once. `nilOnly` counts nil votes.
+  std::uint64_t verifiedRoundWeight(std::uint64_t round, ValidatorVoteDecision step,
+                                    bool nilOnly, const core::ValidatorRegistry &validators);
+  bool verifiedVote(const ValidatorVoteRecord &vote);
+  // Record the first PRECOMMIT quorum of the round. True once its
+  // precommit timeout has passed.
+  bool precommitQuorumExpired(std::int64_t now, std::uint64_t round,
+                              const core::ValidatorRegistry &validators,
+                              std::uint64_t requiredWeight);
 
   ConsensusRoundState recoveryState() const;
 

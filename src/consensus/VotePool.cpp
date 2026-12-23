@@ -196,6 +196,22 @@ std::vector<ValidatorVoteRecord> VotePool::votesForBlock(
     return found == m_votesByBlock.end() ? std::vector<ValidatorVoteRecord>() : found->second;
 }
 
+std::vector<ValidatorVoteRecord> VotePool::votesForRound(
+    std::uint64_t blockIndex,
+    std::uint64_t round,
+    ValidatorVoteDecision decision
+) const {
+    std::vector<ValidatorVoteRecord> votes;
+    for (const auto& [slot, vote] : m_voteByValidatorHeightRound) {
+        (void)slot;
+        if (vote.blockIndex() == blockIndex && vote.round() == round &&
+            vote.decision() == decision) {
+            votes.push_back(vote);
+        }
+    }
+    return votes;
+}
+
 std::size_t VotePool::voteCountForBlock(
     std::uint64_t blockIndex,
     const VoteBlockHash& blockHash,
