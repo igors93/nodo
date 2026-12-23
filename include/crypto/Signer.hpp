@@ -8,6 +8,7 @@
 #include "crypto/SigningDomain.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace nodo::consensus {
@@ -15,6 +16,8 @@ struct SignedProposalHeader;
 }
 
 namespace nodo::crypto {
+
+class SigningGuard;
 
 /*
  * Signer is the protocol boundary for actions that require local key material.
@@ -27,6 +30,11 @@ public:
   Signer(KeyPair keyPair, const SignatureProvider &provider);
 
   void setOutofProcessSigner(class OutofProcessSigner *oopSigner);
+
+  // Route every validator vote and proposal through this double-sign
+  // guard. Copies of the signer share it. The guard must use the same key.
+  void setSigningGuard(std::shared_ptr<SigningGuard> guard);
+  const std::shared_ptr<SigningGuard> &signingGuard() const;
 
   const KeyPair &keyPair() const;
   std::string address() const;
@@ -48,6 +56,7 @@ private:
   KeyPair m_keyPair;
   const SignatureProvider *m_provider;
   class OutofProcessSigner *m_oopSigner = nullptr;
+  std::shared_ptr<SigningGuard> m_guard;
 };
 
 } // namespace nodo::crypto

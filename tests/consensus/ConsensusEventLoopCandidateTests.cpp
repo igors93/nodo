@@ -16,6 +16,7 @@
 #include "crypto/KeyPair.hpp"
 #include "crypto/OutofProcessSigner.hpp"
 #include "crypto/Signer.hpp"
+#include "crypto/SigningGuard.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/NodeDataDirectory.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
@@ -913,7 +914,7 @@ class DurableNode {
 public:
   DurableNode(const config::GenesisConfig &genesis, const std::filesystem::path &root,
               const crypto::Signer &signer)
-      : m_genesis(genesis), m_signer(signer), directory(root),
+      : m_genesis(genesis), m_signer(&signer), directory(root),
         m_peer("candidate-test-node", "127.0.0.1:29995",
                genesis.networkParameters().protocolVersion(), 0, kTimestamp) {
     const auto initialized =
@@ -933,16 +934,18 @@ public:
         sharedProvider());
     m_loop->setDataDirectoryConfig(&directory);
     m_loop->setRecoveryPath(directory.consensusRecoveryPath());
-    configureProducer(*m_loop, m_signer);
+    configureProducer(*m_loop, *m_signer);
     const auto stored = consensus::ConsensusRecoveryStore::load(directory.consensusRecoveryPath());
     require(stored.has_value(), "Durable round is unreadable after restart");
     m_loop->loadFromRecoveryState(*stored);
   }
 
-  void restart() {
+  // A different signer models failover to another signer instance.
+  void restart(const crypto::Signer *signer = nullptr) {
     m_loop.reset();
     m_network.reset();
     m_runtime.reset();
+    if (signer) m_signer = signer;
     start();
   }
 
@@ -985,7 +988,7 @@ public:
 
 private:
   const config::GenesisConfig &m_genesis;
-  const crypto::Signer &m_signer;
+  const crypto::Signer *m_signer;
 
 public:
   const node::NodeDataDirectoryConfig directory;
@@ -1332,6 +1335,159 @@ void testCompetingProposalsAcrossRestart() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Roadmap 4.3: the signing guard inside every signer. Signers of one key
+// share one guard file, which records every signed coordinate and digest.
+// ---------------------------------------------------------------------------
+
+std::shared_ptr<crypto::SigningGuard> sharedGuard(const crypto::KeyPair &key,
+                                                  const std::filesystem::path &file,
+                                                  const config::GenesisConfig &genesis) {
+  return std::make_shared<crypto::SigningGuard>(
+      file, key.publicKey(),
+      crypto::SigningNetwork{genesis.networkParameters().chainId(), genesis.deterministicId()});
+}
+
+crypto::Signer guardedSigner(const crypto::KeyPair &key, const std::filesystem::path &file,
+                             const config::GenesisConfig &genesis) {
+  crypto::Signer signer(key, sharedProvider());
+  signer.setSigningGuard(sharedGuard(key, file, genesis));
+  return signer;
+}
+
+// The node loses the reply after the guard recorded its PREVOTE. A stale
+// replica of the key cannot sign another PREVOTE there. The node restarts
+// with a different signer instance, which repeats the exact signature.
+void testSignerFailoverAfterLostReply() {
+  using Decision = consensus::ValidatorVoteDecision;
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "guarded-signer-failover");
+  const auto &key = validators.front().keyPair;
+  RecoveryDirectory guard;
+  std::filesystem::create_directories(guard.root);
+  const auto guardFile = guard.root / "shared-signing-guard.nodo";
+  const auto primary = guardedSigner(key, guardFile, genesis);
+  DurableNode node(genesis, guard.root / "node", primary);
+  const auto now = node.roundStart() + 2;
+  const auto proposal = signedProposal(node.runtime(), validators, now - 1);
+  node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposal.encode(), now);
+  WriteFault::arm(node.directory.consensusRecoveryPath(), "", "atomic.write", 2);
+  const auto failed = node.tick(now);
+  WriteFault::disarm();
+  std::optional<consensus::ConsensusRecoveryStore::VoteIntent> intent;
+  (void)node.durable(&intent);
+  const auto marks = primary.signingGuard()->watermarks();
+  require(failed.hasError() && intent && marks.prevote.height == 1 && marks.prevote.round == 1 &&
+              marks.prevote.target == proposal.blockHash(),
+          "The guard must hold the signed PREVOTE whose reply was lost");
+
+  const auto stale = guardedSigner(key, guardFile, genesis);
+  bool refused = false;
+  try {
+    (void)stale.signValidatorVote(1, test::testHash("stale-target"), proposal.block().previousHash(),
+                                  1, Decision::PREVOTE, now + 5);
+  } catch (const crypto::SigningGuardRefusal &) {
+    refused = true;
+  }
+  require(refused, "A stale replica signed a conflicting PREVOTE");
+
+  const auto standby = guardedSigner(key, guardFile, genesis);
+  node.restart(&standby);
+  node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposal.encode(), now + 1);
+  const auto resumed = node.tick(now + 1);
+  const auto record = node.runtime().finalizationRegistry().findRecordForHeight(1);
+  require(resumed.blockFinalized && record && record->blockHash() == proposal.blockHash(),
+          "Failover to another signer did not finalize: " + resumed.errorMessage);
+  const auto after = standby.signingGuard()->watermarks();
+  require(after.prevote.digest == marks.prevote.digest && after.precommit.height == 1,
+          "The standby changed the PREVOTE digest or skipped its PRECOMMIT watermark");
+}
+
+// A failed guard write halts the validator with its reservation intact. A
+// reopened guard lets the restart sign the same digest and finalize.
+void testGuardWriteFailureHaltsValidator() {
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "guard-write-failure");
+  const auto &key = validators.front().keyPair;
+  for (const auto *stage : {"atomic.write", "atomic.rename"}) {
+    RecoveryDirectory guard;
+    std::filesystem::create_directories(guard.root);
+    const auto guardFile = guard.root / "signing-guard.nodo";
+    auto signer = guardedSigner(key, guardFile, genesis);
+    DurableNode node(genesis, guard.root / "node", signer);
+    const auto now = node.roundStart() + 2;
+    const auto proposal = signedProposal(node.runtime(), validators, now - 1);
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposal.encode(), now);
+    WriteFault::arm(guardFile, "", stage, 1);
+    const auto failed = node.tick(now);
+    WriteFault::disarm();
+    std::optional<consensus::ConsensusRecoveryStore::VoteIntent> intent;
+    const auto reserved = node.durable(&intent);
+    require(failed.hasError() && intent && !reserved.votedPrevote() &&
+                signer.signingGuard()->fenced() &&
+                node.runtime().consensusRoundManager().voteCollector().votePool()
+                        .totalVoteCount() == 0,
+            "A failed guard write released a vote or kept the guard open");
+    requireHalted(node, now + 1, "guard write");
+    signer.setSigningGuard(sharedGuard(key, guardFile, genesis));
+    node.restart();
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposal.encode(), now + 1);
+    const auto resumed = node.tick(now + 1);
+    require(resumed.blockFinalized,
+            "A reopened guard did not let the reservation finish: " + resumed.errorMessage);
+  }
+}
+
+// The unsigned proposal is journaled before signing. Another request in
+// the same round signs the journaled header again. Without the journal the
+// guard still refuses a substitute, and an unreadable journal blocks.
+void testProposalJournalAndGuard() {
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "proposal-journal-guard");
+  const auto &key = validators.front().keyPair;
+  RecoveryDirectory guard;
+  std::filesystem::create_directories(guard.root);
+  const auto signer = guardedSigner(key, guard.root / "signing-guard.nodo", genesis);
+  DurableNode node(genesis, guard.root / "node", signer);
+  const auto start = node.roundStart();
+  const auto produce = [&](std::int64_t time, bool admit) {
+    if (admit) test::admitConsensusTestTransfer(node.runtime(), userKey(), 1, time - 1);
+    const auto candidate = consensus::BlockProductionPhase::produce(
+        node.runtime(), node::RuntimeBlockPipelineConfig(16, 1, 1, time));
+    require(candidate.produced(), candidate.reason());
+    return candidate.block();
+  };
+  const auto blockA = produce(start + 1, true);
+  const auto blockB = produce(start + 2, false);
+  require(blockA.hash() != blockB.hash(), "Expected two candidate blocks");
+  const auto propose = [&](const core::Block &block, std::int64_t time) {
+    return consensus::BlockProposalPhase::propose(node.runtime(), block, signer.address(), 1, time,
+                                                  signer, node.mesh(), sharedProvider(),
+                                                  consensus::ProposalJustification::none(),
+                                                  &node.directory);
+  };
+  const auto first = propose(blockA, start + 2);
+  const auto journal = consensus::BlockProposalPhase::loadOwnProposal(node.directory);
+  require(first.proposed() && journal && journal->block.hash() == blockA.hash() &&
+              journal->round == 1 && journal->proposedAt == start + 2,
+          "The proposal must be journaled before it is signed: " + first.reason());
+
+  const auto repeated = propose(blockB, start + 3);
+  require(repeated.proposed() && repeated.serializedProposal() == first.serializedProposal(),
+          "A second request in the round must sign the journaled proposal again");
+
+  std::filesystem::remove(consensus::BlockProposalPhase::ownProposalPath(node.directory));
+  const auto substitute = propose(blockB, start + 3);
+  require(!substitute.proposed() && substitute.recoveryRequired(),
+          "Without its journal the guard must still refuse a second proposal");
+
+  storage::AtomicFile::writeTextFile(consensus::BlockProposalPhase::ownProposalPath(node.directory),
+                                     "not a proposal journal");
+  const auto unreadable = propose(blockA, start + 3);
+  require(!unreadable.proposed() && unreadable.recoveryRequired(),
+          "An unreadable proposal journal must block signing");
+}
+
 } // namespace
 
 int main() {
@@ -1356,6 +1512,9 @@ int main() {
     testInterruptedValidValueWrite();
     testExternalSignerFailuresAndLostReplies();
     testCompetingProposalsAcrossRestart();
+    testSignerFailoverAfterLostReply();
+    testGuardWriteFailureHaltsValidator();
+    testProposalJournalAndGuard();
     std::cout << "Consensus event loop candidate tests passed.\n";
     return 0;
   } catch (const std::exception &error) {

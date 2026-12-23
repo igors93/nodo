@@ -145,6 +145,24 @@ void testIdentityKeyOption() {
     );
 }
 
+void testSigningGuardOption() {
+    const CommandLineOptions opts =
+        CommandLineInterface::parse({
+            "node", "run", "--signing-guard", "shared/validator.guard"
+        });
+    requireCondition(
+        opts.signingGuardPath == std::filesystem::path("shared/validator.guard"),
+        "--signing-guard should select the shared guard file."
+    );
+    bool rejected = false;
+    try {
+        (void)CommandLineInterface::parse({"node", "run", "--signing-guard"});
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    requireCondition(rejected, "--signing-guard without a path should be rejected.");
+}
+
 void testNetworkOption() {
     const CommandLineOptions opts =
         CommandLineInterface::parse({
@@ -248,6 +266,7 @@ int main() {
         testPeerOptionAccumulates();
         testValidatorKeyOption();
         testIdentityKeyOption();
+        testSigningGuardOption();
         testNetworkOption();
         testFullNodeRunCommandLine();
         testNoPeersDefault();

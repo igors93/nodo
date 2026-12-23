@@ -9,7 +9,7 @@ entry gives a repository path. The executable starts in `apps/cli/`.
 | `config` | Genesis documents and registry, network profiles, protocol version, network and history parameters. |
 | `core` | Accounts, transaction and payload types, blocks, ledger records, execution routing, state preview, Merkle trees, validator registry and set history. |
 | `consensus` | Votes, vote pool, quorum certificates, proposer selection, finalization records, evidence, penalty ledger, recovery store, V1 genesis derivation, deterministic execution and reference models. |
-| `crypto` | Hashes, addresses, secure memory, key files, signer interfaces, signature providers and policy. |
+| `crypto` | Hashes, addresses, secure memory, key files, signer interfaces, the shared double-sign guard, signature providers and policy. |
 | `economics` | Monetary policy, emission, score and reward calculations, governance and treasury evidence types, audits and policy validators. |
 | `funding` | Reference verification of successor genesis, release conditions, reserve accounting, debit and slash evidence, and the isolated store of restricted principal and funding obligations. Payments remain disabled. |
 | `ledger` | Committed rows, append-only pages and A/B manifests shared by the isolated successor protection and funding stores. |
@@ -23,7 +23,7 @@ entry gives a repository path. The executable starts in `apps/cli/`.
 | `archive` | Archive segments, provider registration, assignment, challenges, proofs and scoring for the [ADR 0014](../spec/adr-0014-bounded-storage-and-proof-of-archival.md) reference implementation. |
 | `serialization` | Canonical reader and writer, runtime object and message codecs, key-value wrappers and separate V1 codecs. |
 | `staking` | `SecurityWeight` helper. `StakingRegistry` and `ValidatorStakeWeightUpdater` live in `node`. |
-| `storage` | Atomic file helper, schema version, account snapshot and evidence stores. `FinalizedBlockStore` lives in `node`. |
+| `storage` | Atomic file helper, exclusive file locks, schema version, account snapshot and evidence stores. `FinalizedBlockStore` lives in `node`. |
 | `utils` | Amount and time utilities, text validation in `SafeScalar.hpp`, JSON text and logging. |
 
 ## Dependency direction

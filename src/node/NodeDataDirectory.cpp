@@ -357,6 +357,10 @@ std::filesystem::path NodeDataDirectoryConfig::runtimeDirectoryPath() const {
     return m_rootPath / "runtime";
 }
 
+std::filesystem::path NodeDataDirectoryConfig::signingGuardPath() const {
+    return runtimeDirectoryPath() / "signing_guard.nodo";
+}
+
 std::filesystem::path NodeDataDirectoryConfig::governanceLifecycleDirectoryPath() const {
     return m_rootPath / "runtime" / "governance_lifecycle";
 }

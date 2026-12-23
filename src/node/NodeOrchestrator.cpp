@@ -16,6 +16,7 @@
 #include "core/StateTransitionPreviewContext.hpp"
 #include "crypto/Hex.hpp"
 #include "crypto/Signer.hpp"
+#include "crypto/SigningGuard.hpp"
 #include "node/BlockAnnounceHandler.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
 #include "node/FinalizedArtifactGossipAdmission.hpp"
@@ -1250,6 +1251,17 @@ bool NodeOrchestrator::startConsensus() {
 
   m_consensusLoop->setLocalValidatorAddress(m_config.localValidatorAddress());
 
+  // Every validator signature passes the persistent double-sign guard. A
+  // signer configured with a shared guard keeps it. Otherwise the data
+  // directory's guard is used. An unreadable, altered or foreign guard
+  // stops the start instead of signing without one.
+  if (m_localSigner.has_value() && !m_localSigner->signingGuard()) {
+    const auto &genesis = m_config.genesisConfig();
+    m_localSigner->setSigningGuard(std::make_shared<crypto::SigningGuard>(
+        m_config.dataDirectory().signingGuardPath(), m_localSigner->keyPair().publicKey(),
+        crypto::SigningNetwork{genesis.networkParameters().chainId(),
+                               genesis.deterministicId()}));
+  }
   if (m_localSigner.has_value()) {
     m_consensusLoop->setLocalSigner(&m_localSigner.value());
   }
@@ -1466,6 +1478,10 @@ void NodeOrchestrator::setLocalNodeIdentity(crypto::KeyPair nodeIdentityKey) {
         "Local node identity requires a valid Ed25519 key pair.");
   }
   m_localNodeIdentity = std::move(nodeIdentityKey);
+}
+
+const std::optional<crypto::Signer> &NodeOrchestrator::localSigner() const {
+  return m_localSigner;
 }
 
 std::optional<consensus::ValidValue>

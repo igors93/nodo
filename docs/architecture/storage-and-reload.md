@@ -160,6 +160,8 @@ the active store follow that selection.
 | `peers/local_peer.nodo`, `G/runtime/runtime_snapshot.nodo` | Peer metadata and a runtime summary. Replay starts at the authenticated base selected by the manifest. |
 | `peers/peer_exchange_candidates.conf` | Cached candidates accepted by the peer exchange service. |
 | `G/runtime/consensus_round.nodo` | Initial consensus round and subsequent recovery state. The V3 format adds a valid-value reference. A round without one keeps its V2 bytes. |
+| `G/runtime/consensus_round.nodo.proposal` | Unsigned content of this node's latest proposal, saved before signing so a retry signs the same header. Entries for another height or round are ignored. |
+| `runtime/signing_guard.nodo`, `runtime/signing_guard.nodo.lock` | Default double-sign guard of the validator key and its persistent lock file. Never delete or restore an older copy. `node run --signing-guard PATH` shares one guard between processes. |
 | `G/runtime/consensus_round.nodo.valid-<sha256>` | Block and PREVOTE certificate of the current valid value, named by the SHA-256 of the file. Written before the round file names it. Unreferenced files are removed by a later save or at startup. |
 | `runtime/certified_alarm.nodo`, `runtime/certified_alarm.guard` | Active [certified block evidence](#certified-execution-barrier). Preserve both files for investigation. |
 | `runtime/certified_alarm.<alarmId>.resolved` | Archived evidence after verified reconciliation. |

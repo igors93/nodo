@@ -92,7 +92,8 @@ requirements. The current CLI key types and production restrictions remain.
 ## Safety requirements
 
 Never entrust real value to development keys. `OutofProcessSigner` exists
-as a component. The CLI still loads local keys. External signing, durable
-double-sign protection, operator key rotation, revocation, backup and
-incident procedures remain production requirements in
-[roadmap Phases 4 and 8](../roadmap.md).
+as a component. The CLI still loads local keys. Each validator signature
+passes a [persistent double-sign guard](../crypto/cryptography.md#shared-signing-guard)
+that every process holding the key must share. External signing, operator
+key rotation, revocation, backup and incident procedures remain production
+requirements in [roadmap Phase 8](../roadmap.md).

@@ -21,6 +21,7 @@
 #include "crypto/PublicKey.hpp"
 #include "crypto/SignatureBundle.hpp"
 #include "crypto/Signer.hpp"
+#include "crypto/SigningGuard.hpp"
 #include "economics/GovernanceLifecycleVerifier.hpp"
 #include "node/CertifiedBlockAlarm.hpp"
 #include "node/ChainAuditResult.hpp"
@@ -2201,7 +2202,18 @@ CommandLineInterface::executeProduceBlock(const CommandLineOptions &options) {
   }
 
   const crypto::Bls12381SignatureProvider provider;
-  const crypto::Signer signer(key.keyPair(), provider);
+  crypto::Signer signer(key.keyPair(), provider);
+  // The same double-sign guard as node run on this data directory.
+  try {
+    signer.setSigningGuard(std::make_shared<crypto::SigningGuard>(
+        directoryConfig.signingGuardPath(), signer.keyPair().publicKey(),
+        crypto::SigningNetwork{genesisConfig.networkParameters().chainId(),
+                               genesisConfig.deterministicId()}));
+  } catch (const std::exception &error) {
+    return CommandLineResult::failure(
+        CommandLineStatus::COMMAND_FAILED,
+        std::string("Cannot open the signing guard: ") + error.what() + "\n");
+  }
 
   const node::RuntimeBlockPipelineResult pipeline =
       node::RuntimeBlockPipeline::produceAndFinalizeLocalnetBlock(
@@ -2481,6 +2493,19 @@ CommandLineInterface::executeNodeRun(const CommandLineOptions &options) {
 
     localSigner.emplace(key.keyPair(), blsProvider);
     localValidatorAddress = localSigner->address();
+    // Without this option the daemon uses the data directory's guard.
+    if (!options.signingGuardPath.empty()) {
+      try {
+        localSigner->setSigningGuard(std::make_shared<crypto::SigningGuard>(
+            options.signingGuardPath, localSigner->keyPair().publicKey(),
+            crypto::SigningNetwork{genesisConfig.networkParameters().chainId(),
+                                   genesisConfig.deterministicId()}));
+      } catch (const std::exception &error) {
+        return CommandLineResult::failure(
+            CommandLineStatus::COMMAND_FAILED,
+            std::string("node run: cannot open the signing guard: ") + error.what() + "\n");
+      }
+    }
   }
 
   const crypto::KeyStoreLoadResult nodeIdentityKey = loadKeyWithPrompt(

@@ -196,6 +196,9 @@ public:
   std::optional<core::Block>
   produceBlock(std::uint64_t height, std::uint64_t round, std::int64_t now);
 
+  // The validator signer used for votes and proposals, with its guard.
+  const std::optional<crypto::Signer> &localSigner() const;
+
   // The consensus loop's valid value for a reproposal at (height, round).
   // Empty without one, or before consensus starts.
   std::optional<consensus::ValidValue>

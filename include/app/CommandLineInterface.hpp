@@ -29,6 +29,7 @@ public:
   std::string keyId;
   std::string validatorKeyId;
   std::string identityKeyId;
+  std::filesystem::path signingGuardPath; // --signing-guard PATH for node run
   std::string keyType;
   std::string toAddress;
   std::string validatorAddress;

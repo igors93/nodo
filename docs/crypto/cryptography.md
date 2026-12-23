@@ -144,10 +144,43 @@ ambiguous file to an empty state. Preserve it for investigation.
 An exact retry at the latest signed coordinate reproduces the signature.
 A changed timestamp, certificate, parent or other signed field at the same
 step and coordinate fails. Neither vote phase may regress below the latest
-vote coordinate. A storage failure suppresses the signature and stops further
-signing until restart. These are single-instance checks. The authenticated
-remote service, independent custody and multi-writer fencing remain under
-[roadmap items 4.3 and 8.1](../roadmap.md).
+vote coordinate.
+
+### Shared signing guard
+
+[SigningGuard](../../src/crypto/SigningGuard.cpp) holds these rules for every
+signer of one key. The local `Signer`, the external adapter and the remote
+signer of roadmap 8.1 all open it the same way. Every request takes an
+exclusive OS lock on `<file>.lock` and re-reads the file. It checks the key,
+the network, the step, height and round, the block ID and the
+domain-separated digest of the exact payload. It then signs and writes the
+new watermark atomically before returning the signature. Nothing comes
+from memory, so threads, instances and processes that open one file never
+release two different digests for one slot. An exact retry signs the same
+digest again without rewriting the file. A request that arrives while
+another signer holds the lock waits up to two seconds and is then refused.
+
+A guard bound to a network writes `NODO_SIGNING_GUARD_V3` followed by LF,
+the chain ID as a string, the genesis ID, the key fingerprint and the
+three slots of V2, with the same final SHA-256. A proposal header names
+its genesis, which must match. Votes carry no network field, so a guard
+file is never shared between networks. An unbound guard, such as the
+external adapter without a configured network, keeps writing V2 and
+inherits the network of a V3 file. A V2 file gains the network on its
+next bound write and keeps its fences.
+
+Doubt fences the instance until it is reopened and signs nothing. That
+covers a failed or uncertain write, an unreadable or altered file, a file
+that disappears after it was seen, or another key or network. A missing
+file starts empty, so never delete a guard or restore an older copy.
+
+The daemon attaches `runtime/signing_guard.nodo` from its data directory
+to its validator signer at start, unless `node run --signing-guard PATH`
+names a shared file. Every process holding the key must use the same file:
+a primary and a standby on one host, or the replicas of a future remote
+signer. Separate files on separate hosts cannot fence each other. The
+authenticated remote service, independent payload decoding and custody
+remain in [roadmap item 8.1](../roadmap.md).
 
 ### BLS validator proof of possession
 

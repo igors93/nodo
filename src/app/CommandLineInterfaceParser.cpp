@@ -572,6 +572,15 @@ CommandLineInterface::parse(const std::vector<std::string> &args) {
       continue;
     }
 
+    if (option == "--signing-guard") {
+      if (index + 1 >= args.size() || args[index + 1].empty()) {
+        throw std::invalid_argument("--signing-guard requires a path.");
+      }
+      options.signingGuardPath = args[index + 1];
+      index += 2;
+      continue;
+    }
+
     if (option == "--validator") {
       if (index + 1 >= args.size()) {
         throw std::invalid_argument(
@@ -810,7 +819,8 @@ std::string CommandLineInterface::helpText() {
          "  nodo alarm reconcile --alarm-id HASH [--data-dir PATH] [--network NAME] [--json]\n"
          "  nodo node run [--network localnet|localnet-soak|testnet-candidate] "
          "[--data-dir PATH] [--listen HOST:PORT] [--rpc-listen HOST:PORT] "
-         "[--peer NAME@HOST:PORT]... [--validator-key ID] [--identity-key ID]\n"
+         "[--peer NAME@HOST:PORT]... [--validator-key ID] [--identity-key ID] "
+         "[--signing-guard PATH]\n"
          "  nodo node reload [--network localnet|testnet-candidate] "
          "[--data-dir PATH] [--peer-id ID] [--endpoint HOST:PORT]\n"
          "  nodo keys create [--network localnet|testnet-candidate] "
@@ -902,6 +912,9 @@ std::string CommandLineInterface::helpText() {
          "stake target resolved to its validator address.\n"
          "  --identity-key ID    Ed25519 peer identity key for node run. "
          "Default: local-user\n"
+         "  --signing-guard PATH Double-sign guard file for node run. Every "
+         "process that holds the validator key must use the same file. "
+         "Default: DATA_DIR/runtime/signing_guard.nodo\n"
          "  --validator ADDRESS Validator address for lifecycle, stake, and "
          "governance vote commands.\n"
          "  --address ADDRESS   Owner/delegator address for stake positions.\n"

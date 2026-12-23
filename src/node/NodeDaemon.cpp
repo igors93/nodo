@@ -69,7 +69,6 @@ void NodeDaemon::stop() {
 bool NodeDaemon::isRunning() const { return m_running.load(); }
 
 void NodeDaemon::setLocalSigner(crypto::Signer signer) {
-  m_localSigner = signer;
   m_orchestrator.setLocalSigner(std::move(signer));
 }
 
@@ -305,7 +304,10 @@ void NodeDaemon::processLocalMempoolSubmissions(std::int64_t now) {
 }
 
 void NodeDaemon::maybeProposeBlock(std::int64_t now) {
-  if (!m_localSigner.has_value())
+  // The orchestrator's signer carries the persistent guard attached at
+  // start. It is the only copy that signs.
+  const auto &signer = m_orchestrator.localSigner();
+  if (!signer.has_value())
     return;
   if (!m_orchestrator.isRunning())
     return;
@@ -332,7 +334,7 @@ void NodeDaemon::maybeProposeBlock(std::int64_t now) {
   const std::string proposer = consensus::ProposerSchedule::selectProposer(
       validators, chainId, height, round);
 
-  if (proposer == m_localSigner->address()) {
+  if (proposer == signer->address()) {
     if (m_lastProposedRound.first != height ||
         m_lastProposedRound.second != round) {
       // NodeDaemon may be ticked every 20-50ms, while consensus timestamps are
@@ -355,7 +357,7 @@ void NodeDaemon::maybeProposeBlock(std::int64_t now) {
           consensus::BlockProposalPhase::proposeRound(
               runtime, m_orchestrator.validValueForProposal(height, round),
               [&] { return m_orchestrator.produceBlock(height, round, now); },
-              m_localSigner->address(), round, now, *m_localSigner,
+              signer->address(), round, now, *signer,
               m_orchestrator.mutableTcpRuntime().gossipMesh(), m_provider, &directory);
 
       if (proposal.recoveryRequired()) {
@@ -366,14 +368,25 @@ void NodeDaemon::maybeProposeBlock(std::int64_t now) {
       }
 
       if (proposal.proposed()) {
-        m_lastProposedRound = {height, round};
+        // A proposal that reached no peer while other validators exist,
+        // such as one sent right after a restart, is sent again in a later
+        // second. The journal makes it the same signed header, which the
+        // signing guard accepts as an exact retry.
+        if (proposal.peersReached() > 0 ||
+            validators.eligibleValidatorAddresses().size() <= 1) {
+          m_lastProposedRound = {height, round};
+        }
 
         // BlockProposalPhase::propose() already broadcasts to every peer.
-        // Only inject the proposal locally here; broadcasting it again
-        // doubled normal consensus traffic and consumed peer-rate budgets.
-        m_orchestrator.gossipInjectLoopback(
-            p2p::NetworkMessageType::BLOCK_PROPOSAL,
-            proposal.serializedProposal(), now);
+        // Inject the proposal locally once per round; a retry only goes to
+        // peers. Broadcasting it again doubled normal consensus traffic and
+        // consumed peer-rate budgets.
+        if (m_injectedRound != std::pair{height, round}) {
+          m_injectedRound = {height, round};
+          m_orchestrator.gossipInjectLoopback(
+              p2p::NetworkMessageType::BLOCK_PROPOSAL,
+              proposal.serializedProposal(), now);
+        }
       }
     }
   }

@@ -179,6 +179,9 @@ void testRestartAtTransition(unsigned stop) {
   // All four restart. An outstanding reservation binds its validator: the
   // round-one timeout cannot sign a different digest in its place.
   const auto reserved = durableBytes(cluster, crashed);
+  // The crashed validator proposed A. Without its journal it cannot resend
+  // A in round one, so the decision comes from the round-two reproposal.
+  forgetOwnProposals(cluster);
   Daemons daemons(cluster);
   daemons.connect(start + 7);
   daemons.drive(start + 7, [] { return true; }, [] { return std::string(); });

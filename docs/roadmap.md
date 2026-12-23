@@ -1858,10 +1858,38 @@ phase gate. Each unresolved contradiction below blocks that gate.
   signer option yet (8.1), so that adapter runs through the event loop's
   `Signer`. Proposal journaling remains in 4.3.
 
-- [ ] **4.3 · Critical · Complete signer fencing across local and remote signers.**
+- [x] **4.3 · Critical · Complete signer fencing across local and remote signers.**
   The external adapter in 2.12 checks a durable watermark. Local votes now reserve a digest in the data directory (3.6). Independent copies of a signing key still need shared fencing.
   *Fix:* a monotonic guard inside the signer, also used by the remote signer (8.1).
   Include proposals. The daemon checks the published height and lock before signing but tracks its own proposal attempts in memory. Enforce network, key, height, round, step and exact digest inside every signer. Require idempotent retries, fencing of concurrent instances and failover tests after a lost response. Depends on 4.2. Required by 8.1.
+
+  *Completed:* [SigningGuard](../src/crypto/SigningGuard.cpp) keeps one
+  key's proposal, PREVOTE and PRECOMMIT watermarks in a file bound to the
+  key and network. Each request takes an exclusive OS lock and re-reads
+  the file. It checks key, network, step, height, round, block and exact
+  digest, then signs and persists before releasing the signature. The
+  local `Signer` and `OutofProcessSigner` use it, and the 8.1 remote signer
+  can open the same file. Any doubt fences the instance. The daemon
+  attaches the data directory's guard, or the file named by `node run
+  --signing-guard PATH` for processes sharing a key. Proposals are
+  journaled before signing, so a restarted or retrying proposer signs the
+  same header. The daemon's in-memory attempt record now only limits
+  resends.
+
+  [Guard tests](../tests/crypto/SigningGuardTests.cpp) cover exact retries,
+  each conflicting field, ownership, deletion, corruption, both write
+  failure stages, eight racing instances and failover after a lost reply
+  between local instances and the external adapter. The [event loop
+  tests](../tests/consensus/ConsensusEventLoopCandidateTests.cpp) fail a
+  node over to another signer instance, refuse a stale replica, halt on a
+  guard write failure and reuse the proposal journal. [Daemon
+  tests](../tests/node/SignerFencingDaemonTests.cpp) restart a proposer whose
+  broadcast never left and decide its journaled block without proposer
+  evidence. A standby daemon with the same key and the shared guard lets
+  exactly one instance sign the contested slot while the network decides.
+  Each of eight mutations of the guard, its attachment or the journal
+  fails a test. Guards in separate files on separate hosts cannot fence
+  each other. The authenticated remote service remains in 8.1.
 
 - [ ] **4.4 · High · Complete nil quorum handling.**
   Item 3.6 persists and broadcasts nil votes even without a candidate.
@@ -2445,7 +2473,7 @@ the tools to observe, upgrade and recover nodes.
 - [ ] **8.1 · High · There is no remote signer.**
   `crypto::OutofProcessSigner` exists but is not wired into any command.
   *Fix:* a remote-signer protocol with an authenticated channel, the double-sign guard from 4.3 and an audit log, with HSM/KMS backends.
-  The [typed signing adapter](../src/crypto/Signer.cpp) derives request metadata but still depends on a local key pair. Require a public-key-only validator process, independent payload decoding at the signer, authenticated policy and persistent fencing. Test stale replicas, duplicate requests, mismatched metadata, dropped replies, restart and rotation through the actual CLI and daemon. Depends on 4.3 and 4.14.
+  Item 4.3 supplies the shared `SigningGuard`, which the remote signer opens for its key and network, and `node run --signing-guard` for processes that share a key. The [typed signing adapter](../src/crypto/Signer.cpp) derives request metadata but still depends on a local key pair. Require a public-key-only validator process, independent payload decoding at the signer, authenticated policy and persistent fencing. Test stale replicas, duplicate requests, mismatched metadata, dropped replies, restart and rotation through the actual CLI and daemon. Depends on 4.3 and 4.14.
 
 - [ ] **8.2 · High · Rotation and revocation workflows are incomplete.**
   *Fix:* define and document key rotation and revocation for validator, peer-identity and owner keys, with proof of possession (2.7).

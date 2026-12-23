@@ -1,5 +1,7 @@
 #pragma once
 
+#include "storage/ExclusiveFileLock.hpp"
+
 #include <filesystem>
 
 namespace nodo::storage {
@@ -18,11 +20,7 @@ public:
   HistoryWriteLock &operator=(HistoryWriteLock &&) = delete;
 
 private:
-#ifdef _WIN32
-  void *m_handle;
-#else
-  int m_descriptor;
-#endif
+  ExclusiveFileLock m_lock;
 };
 
 } // namespace nodo::storage

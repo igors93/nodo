@@ -19,6 +19,14 @@ explicit ID, can leave the daemon running without that signer. A loaded key
 that fails the network safety check blocks startup. The startup banner
 does not certify either role.
 
+Every validator signature passes a persistent double-sign guard. By
+default it is `runtime/signing_guard.nodo` in the data directory.
+`--signing-guard PATH` names another file. Every process that holds the
+same validator key, such as a standby, must name the same file. An
+unreadable guard, or one for another key or network, prevents startup.
+Never delete a guard or restore an older copy: it would forget which
+votes and proposals were signed.
+
 On `testnet-candidate`, use the shared [operator genesis](networks-and-data-directory.md#testnet-candidate-genesis-ceremony)
 and encrypted keys. If you created a user key with a custom ID, pass the
 matching `--identity-key`. The owner address, the peer identity and the

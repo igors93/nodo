@@ -76,8 +76,16 @@ attached, through `BlockProposalPhase::proposeRound`. A runtime block has
 no round field, so its ID does not change. `NodeDaemon` builds a fresh
 block only when there is no valid value. A proposer locked on a different
 block can sign the valid value only when the certificate is newer than
-its lock. A fresh proposal is still tracked in memory, so a restart
-within the same round can sign a different block. See roadmap 4.3.
+its lock.
+
+The unsigned proposal is saved as `consensus_round.nodo.proposal` before
+it is signed. A later request in the same height and round, including
+one after a restart, signs that same header again, and the
+[signing guard](../crypto/cryptography.md#shared-signing-guard) accepts it
+as an exact retry. The guard refuses any other proposal for a round it
+has signed, even without the journal. An unreadable journal or a refusal
+halts the validator. A proposal that reached no peer is sent again in a
+later second, and the local loop receives it once.
 
 ## Quorum rule
 

@@ -2,6 +2,7 @@
 
 #include "consensus/SignedProposalHeader.hpp"
 #include "crypto/OutofProcessSigner.hpp"
+#include "crypto/SigningGuard.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -41,6 +42,15 @@ void Signer::setOutofProcessSigner(OutofProcessSigner *oopSigner) {
   m_oopSigner = oopSigner;
 }
 
+void Signer::setSigningGuard(std::shared_ptr<SigningGuard> guard) {
+  if (guard && guard->key() != m_keyPair.publicKey()) {
+    throw std::invalid_argument("Signing guard key does not match validator.");
+  }
+  m_guard = std::move(guard);
+}
+
+const std::shared_ptr<SigningGuard> &Signer::signingGuard() const { return m_guard; }
+
 const KeyPair &Signer::keyPair() const { return m_keyPair; }
 
 std::string Signer::address() const { return m_keyPair.address().value(); }
@@ -62,15 +72,26 @@ SignatureBundle Signer::signValidatorProposal(
   }
   const auto payload = proposal.signingPayload();
   constexpr auto domain = SigningDomain::VALIDATOR_BLOCK_PROPOSAL;
-  if (!m_oopSigner) {
-    return m_keyPair.sign(payload, *m_provider, domain);
+  const auto sign = [&] {
+    if (!m_oopSigner) {
+      return m_keyPair.sign(payload, *m_provider, domain);
+    }
+    SignatureBundle bundle;
+    if (!m_oopSigner->signBlockProposal(proposal, bundle)) {
+      throw std::runtime_error("External signer rejected proposal.");
+    }
+    verifyReply(bundle, payload, domain, m_keyPair.publicKey(), *m_provider);
+    return bundle;
+  };
+  if (!m_guard) {
+    return sign();
   }
-  SignatureBundle bundle;
-  if (!m_oopSigner->signBlockProposal(proposal, bundle)) {
-    throw std::runtime_error("External signer rejected proposal.");
-  }
-  verifyReply(bundle, payload, domain, m_keyPair.publicKey(), *m_provider);
-  return bundle;
+  // The header names its height, round, block, genesis and the exact
+  // certificate commitment. The guard checks all of them.
+  return m_guard->authorize({SigningStep::PROPOSAL, proposal.header.height, proposal.round,
+                             proposal.header.blockId(), signingDigest(domain, payload),
+                             proposal.genesisId},
+                            sign);
 }
 
 consensus::ValidatorVoteRecord Signer::signValidatorVote(
@@ -81,14 +102,31 @@ consensus::ValidatorVoteRecord Signer::signValidatorVote(
       blockIndex, blockHash, previousHash, round, decision, createdAt};
   const auto payload = vote.signingPayload(m_keyPair.publicKey());
   constexpr auto domain = SigningDomain::VALIDATOR_VOTE;
-  SignatureBundle bundle;
-  if (m_oopSigner) {
-    if (!m_oopSigner->signVote(vote, bundle)) {
-      throw std::runtime_error("External signer rejected vote.");
+  const auto sign = [&] {
+    SignatureBundle bundle;
+    if (m_oopSigner) {
+      if (!m_oopSigner->signVote(vote, bundle)) {
+        throw std::runtime_error("External signer rejected vote.");
+      }
+      verifyReply(bundle, payload, domain, m_keyPair.publicKey(), *m_provider);
+    } else {
+      bundle = m_keyPair.sign(payload, *m_provider, domain);
     }
-    verifyReply(bundle, payload, domain, m_keyPair.publicKey(), *m_provider);
+    return bundle;
+  };
+  SignatureBundle bundle;
+  if (!m_guard) {
+    bundle = sign();
   } else {
-    bundle = m_keyPair.sign(payload, *m_provider, domain);
+    if (decision != consensus::ValidatorVoteDecision::PREVOTE &&
+        decision != consensus::ValidatorVoteDecision::PRECOMMIT) {
+      throw std::invalid_argument("A guarded vote requires a PREVOTE or PRECOMMIT step.");
+    }
+    bundle = m_guard->authorize(
+        {decision == consensus::ValidatorVoteDecision::PREVOTE ? SigningStep::PREVOTE
+                                                               : SigningStep::PRECOMMIT,
+         blockIndex, round, blockHash, signingDigest(domain, payload), std::nullopt},
+        sign);
   }
 
   return consensus::ValidatorVoteRecord(

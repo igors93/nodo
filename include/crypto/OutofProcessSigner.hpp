@@ -6,6 +6,7 @@
 #include "crypto/PrivateKey.hpp"
 #include "crypto/PublicKey.hpp"
 #include "crypto/SignatureBundle.hpp"
+#include "crypto/SigningGuard.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -33,28 +34,8 @@ struct ValidatorVoteRequest {
     std::string signingPayload(const PublicKey& key) const;
 };
 
-struct SigningWatermark {
-    std::uint64_t height = 0;
-    std::uint64_t round = 0;
-    std::optional<Hash256> target;
-    // Non-empty V1 slots lack a signed digest. Only a higher coordinate
-    // can advance such a slot, even if the block ID has not changed.
-    std::optional<Hash256> digest;
-    bool operator==(const SigningWatermark&) const = default;
-};
-
-// Persistent metadata only. Decoding never opens a key or requests a signature.
-struct SignerWatermarks {
-    std::optional<Hash256> validatorKeyId;
-    SigningWatermark proposal;
-    SigningWatermark prevote;
-    SigningWatermark precommit;
-
-    static SignerWatermarks fromFileContents(const std::string& contents);
-    std::string toFileContents() const;
-    bool operator==(const SignerWatermarks&) const = default;
-};
-
+// The external signer keeps its fences in a SigningGuard. Every instance,
+// and every local Signer, that opens the same state file shares them.
 class OutofProcessSigner {
 public:
     OutofProcessSigner(
@@ -62,7 +43,8 @@ public:
         const std::string& encryptedKeyEnvelope,
         std::string_view password,
         std::filesystem::path stateFile = {},
-        bool inMemoryTestMode = false
+        bool inMemoryTestMode = false,
+        std::optional<SigningNetwork> network = std::nullopt
     );
 
     bool signBlockProposal(const consensus::SignedProposalHeader& proposal,
@@ -71,6 +53,7 @@ public:
 
     const std::string& validatorAddress() const;
     const PublicKey& validatorPublicKey() const;
+    SigningGuard& guard();
 
 private:
     std::string m_keyId;
@@ -78,15 +61,11 @@ private:
     std::string m_validatorAddress;
     PublicKey m_validatorPublicKey;
     std::filesystem::path m_stateFile;
-    mutable std::mutex m_mutex;
-    SignerWatermarks m_state;
-    bool m_storageFailed = false;
+    std::unique_ptr<SigningGuard> m_guard;
 
     bool decryptKey(const std::string& envelope, std::string_view password);
-    void loadSigningState();
-    bool signAndPersist(SigningWatermark& slot, SigningWatermark next,
-                        const std::string& payload, SigningDomain domain,
-                        SignatureBundle& signatureOut);
+    bool signGuarded(const SigningRequest& request, const std::string& payload,
+                     SigningDomain domain, SignatureBundle& signatureOut);
 };
 
 } // namespace nodo::crypto

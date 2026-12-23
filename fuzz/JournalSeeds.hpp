@@ -56,6 +56,12 @@ template <typename Corpus> void addJournalSeeds(Corpus &corpus) {
   corpus.add("journal", 2, "signer-v2", encoded);
   encoded.pop_back();
   corpus.add("journal", 2, "signer-v2-truncated", encoded);
+  auto bound = voted;
+  bound.network = crypto::SigningNetwork{"nodo-localnet-1", crypto::sha256("journal-genesis")};
+  auto guarded = bound.toFileContents();
+  corpus.add("journal", 2, "signer-v3", guarded);
+  guarded.pop_back();
+  corpus.add("journal", 2, "signer-v3-truncated", guarded);
 }
 
 } // namespace nodo::fuzz

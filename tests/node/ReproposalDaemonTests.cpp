@@ -31,6 +31,9 @@ void testDaemonReproposesAfterLostPrecommits() {
   const auto block = lockAllInRoundOne(cluster);
   const auto start = cluster.roundStart();
 
+  // Without its journal the creator cannot resend A in round one, so only
+  // the round-two proposer's reproposal can decide.
+  forgetOwnProposals(cluster);
   Daemons daemons(cluster);
   for (std::size_t index = 0; index < kValidators; ++index) {
     require(daemons[index].validValueForProposal(1, 2) &&
@@ -53,6 +56,9 @@ void testDaemonSwitchesOnlyForNewerCertificate() {
   const auto setup = lockOneCertifyAnother(cluster);
   const auto start = cluster.roundStart();
 
+  // Round two's proposer cannot resend B in round two, so only the locked
+  // validator's reproposal in round three can decide.
+  forgetOwnProposals(cluster);
   Daemons daemons(cluster);
   const auto &proposer = daemons[setup.locked];
   const auto valid = proposer.validValueForProposal(1, 3);

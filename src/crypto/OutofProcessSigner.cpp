@@ -23,68 +23,8 @@ namespace nodo::crypto {
 
 namespace {
 
-constexpr auto kLegacyState = "NODO_OUT_OF_PROCESS_SIGNER_STATE_V1";
-constexpr std::string_view kState = "NODO_OUT_OF_PROCESS_SIGNER_STATE_V2\n";
-constexpr std::size_t kMaxStateBytes = 1024;
 constexpr std::size_t BLS_PRIVATE_KEY_SIZE = 32;
 constexpr std::size_t BLS_PUBLIC_KEY_SIZE = 48;
-
-auto coordinate(const SigningWatermark& mark) {
-    return std::pair{mark.height, mark.round};
-}
-
-void validateSlot(const SigningWatermark& slot, bool proposal, bool keyBound) {
-    if (slot.height == 0 && slot == SigningWatermark{}) {
-        return;
-    }
-    if (!slot.height || !slot.round || (proposal && !slot.target) ||
-        (slot.target && slot.target->isZero()) ||
-        (slot.digest && (!keyBound || slot.digest->isZero()))) {
-        throw std::invalid_argument("Invalid signer watermark.");
-    }
-}
-
-void writeSlot(serialization::CanonicalWriter& writer, const SigningWatermark& slot) {
-    writer.writeUInt64(slot.height);
-    writer.writeUInt64(slot.round);
-    serialization::writeOptionalHash(writer, slot.target);
-    serialization::writeOptionalHash(writer, slot.digest);
-}
-
-SigningWatermark readSlot(serialization::CanonicalReader& reader) {
-    return {reader.readUInt64(), reader.readUInt64(),
-            serialization::readOptionalHash(reader),
-            serialization::readOptionalHash(reader)};
-}
-
-std::uint64_t legacyNumber(const std::string& text) {
-    std::uint64_t value = 0;
-    const auto end = text.data() + text.size();
-    const auto result = std::from_chars(text.data(), end, value);
-    if (result.ec != std::errc{} || result.ptr != end ||
-        (text.size() > 1 && text.front() == '0')) {
-        throw std::invalid_argument("Invalid legacy signer coordinate.");
-    }
-    return value;
-}
-
-SigningWatermark readLegacySlot(const serialization::KeyValueFileDocument& document,
-                                const std::string& prefix) {
-    const auto height = legacyNumber(document.requireField(prefix + "Height"));
-    const auto round = legacyNumber(document.requireField(prefix + "Round"));
-    const auto hash = document.requireField(prefix + "Hash");
-    if (height == 0 && round == 0 && hash == "NONE") {
-        return {};
-    }
-    if (round > std::numeric_limits<std::uint32_t>::max() ||
-        !height || !round || hash == "NONE") {
-        throw std::invalid_argument("Invalid legacy signer watermark.");
-    }
-    const auto target = consensus::voteBlockHashFromText(hash, prefix + "Hash");
-    SigningWatermark slot{height, round, target, std::nullopt};
-    validateSlot(slot, prefix == "proposal", false);
-    return slot;
-}
 
 PublicKey publicKeyFromBlsPrivateKey(
     const PrivateKey& privateKey
@@ -134,7 +74,8 @@ OutofProcessSigner::OutofProcessSigner(
     const std::string& encryptedKeyEnvelope,
     std::string_view password,
     std::filesystem::path stateFile,
-    bool inMemoryTestMode
+    bool inMemoryTestMode,
+    std::optional<SigningNetwork> network
 ) : m_keyId(keyId),
     m_stateFile(std::move(stateFile)) {
     if (m_stateFile.empty() && !inMemoryTestMode) {
@@ -150,7 +91,8 @@ OutofProcessSigner::OutofProcessSigner(
     m_validatorAddress =
         AddressDerivation::deriveFromPublicKey(m_validatorPublicKey).value();
 
-    loadSigningState();
+    m_guard = std::make_unique<SigningGuard>(m_stateFile, m_validatorPublicKey,
+                                             std::move(network));
 }
 
 bool OutofProcessSigner::decryptKey(const std::string& envelope, std::string_view password) {
@@ -165,40 +107,25 @@ bool OutofProcessSigner::decryptKey(const std::string& envelope, std::string_vie
     return !m_privateKey.keyBytesForSigningOnly().empty();
 }
 
-bool OutofProcessSigner::signAndPersist(
-    SigningWatermark& slot, SigningWatermark next,
-    const std::string& payload, SigningDomain domain,
+bool OutofProcessSigner::signGuarded(
+    const SigningRequest& request, const std::string& payload, SigningDomain domain,
     SignatureBundle& signatureOut) {
-    next.digest = signingDigest(domain, payload);
-    if (m_storageFailed || coordinate(next) < coordinate(slot) ||
-        (coordinate(next) == coordinate(slot) && next != slot)) {
-        return false;
-    }
-
-    const Bls12381SignatureProvider provider;
-    auto bundle = SignatureBundle::createSignature(
-        payload, m_validatorPublicKey, m_privateKey, provider, domain);
-    if (bundle.signatures().size() != 1 ||
-        !provider.verify(payload, bundle.signatures().front()).success()) {
-        return false;
-    }
-
-    // Never expose a signature until the whole updated state is durable.
-    // A sync error can happen after rename. Do not roll back the in-memory
-    // fence or attempt another signature until the file is reopened.
-    slot = next;
-    if (!m_stateFile.empty()) {
-        m_storageFailed = true;
-        storage::AtomicFile::writeTextFile(m_stateFile, m_state.toFileContents());
-        m_storageFailed = false;
-    }
-    signatureOut = std::move(bundle);
+    // The guard writes the new watermark before the signature leaves.
+    signatureOut = m_guard->authorize(request, [&] {
+        const Bls12381SignatureProvider provider;
+        auto bundle = SignatureBundle::createSignature(
+            payload, m_validatorPublicKey, m_privateKey, provider, domain);
+        if (bundle.signatures().size() != 1 ||
+            !provider.verify(payload, bundle.signatures().front()).success()) {
+            throw std::runtime_error("External signature failed its own check.");
+        }
+        return bundle;
+    });
     return true;
 }
 
 bool OutofProcessSigner::signBlockProposal(
     const consensus::SignedProposalHeader& proposal, SignatureBundle& signatureOut) {
-    std::lock_guard<std::mutex> lock(m_mutex);
     const bool alreadySigned = !proposal.signature.empty();
     signatureOut = {};
     try {
@@ -206,34 +133,34 @@ bool OutofProcessSigner::signBlockProposal(
             proposal.proposerAddress != m_validatorAddress) {
             return false;
         }
-        return signAndPersist(
-            m_state.proposal,
-            {proposal.header.height, proposal.round, proposal.header.blockId(), std::nullopt},
-            proposal.signingPayload(), SigningDomain::VALIDATOR_BLOCK_PROPOSAL, signatureOut);
+        const auto payload = proposal.signingPayload();
+        constexpr auto domain = SigningDomain::VALIDATOR_BLOCK_PROPOSAL;
+        return signGuarded({SigningStep::PROPOSAL, proposal.header.height, proposal.round,
+                            proposal.header.blockId(), signingDigest(domain, payload),
+                            proposal.genesisId},
+                           payload, domain, signatureOut);
     } catch (const std::exception&) {
+        signatureOut = {};
         return false;
     }
 }
 
 bool OutofProcessSigner::signVote(
     const ValidatorVoteRequest& vote, SignatureBundle& signatureOut) {
-    std::lock_guard<std::mutex> lock(m_mutex);
     signatureOut = {};
     try {
         const auto payload = vote.signingPayload(m_validatorPublicKey);
-        const bool prevote = vote.decision == consensus::ValidatorVoteDecision::PREVOTE;
-        const SigningWatermark next{vote.height, vote.round, vote.blockHash, std::nullopt};
-        auto& slot = prevote ? m_state.prevote : m_state.precommit;
-        // Maintain the old cross-step high-water mark. A retry must also
-        // match its own phase's full signed digest.
-        if (coordinate(next) < coordinate(m_state.prevote) ||
-            coordinate(next) < coordinate(m_state.precommit) ||
-            (prevote && coordinate(next) == coordinate(m_state.precommit) &&
-             coordinate(next) != coordinate(m_state.prevote))) {
-            return false;
-        }
-        return signAndPersist(slot, next, payload, SigningDomain::VALIDATOR_VOTE, signatureOut);
+        constexpr auto domain = SigningDomain::VALIDATOR_VOTE;
+        const auto step = vote.decision == consensus::ValidatorVoteDecision::PREVOTE
+                              ? SigningStep::PREVOTE
+                              : vote.decision == consensus::ValidatorVoteDecision::PRECOMMIT
+                                    ? SigningStep::PRECOMMIT
+                                    : throw std::invalid_argument("A vote requires a step.");
+        return signGuarded({step, vote.height, vote.round, vote.blockHash,
+                            signingDigest(domain, payload), std::nullopt},
+                           payload, domain, signatureOut);
     } catch (const std::exception&) {
+        signatureOut = {};
         return false;
     }
 }
@@ -246,71 +173,6 @@ const PublicKey& OutofProcessSigner::validatorPublicKey() const {
     return m_validatorPublicKey;
 }
 
-SignerWatermarks SignerWatermarks::fromFileContents(const std::string& contents) {
-    if (contents.size() > kMaxStateBytes) {
-        throw std::invalid_argument("Oversized signer state.");
-    }
-    if (!contents.starts_with(kState)) {
-        const auto document =
-            serialization::KeyValueFileCodec::parse(contents, kLegacyState);
-        document.requireOnlyFields({
-            "proposalHeight", "proposalRound", "proposalHash",
-            "voteHeight", "voteRound", "voteHash"
-        });
-        const auto proposal = readLegacySlot(document, "proposal");
-        const auto vote = readLegacySlot(document, "vote");
-        // V1 does not identify the step. Fence both and never guess that
-        // a new payload at the old coordinate was previously authorized.
-        return {std::nullopt, proposal, vote, vote};
-    }
-
-    serialization::CanonicalReader reader(contents.substr(kState.size()));
-    SignerWatermarks result;
-    result.validatorKeyId = serialization::readOptionalHash(reader);
-    result.proposal = readSlot(reader);
-    result.prevote = readSlot(reader);
-    result.precommit = readSlot(reader);
-    if (reader.readHash() != sha256(std::string_view(contents).substr(
-            0, contents.size() - Hash256::SIZE))) {
-        throw std::invalid_argument("Signer metadata checksum mismatch.");
-    }
-    reader.requireFullyConsumed();
-    if (result.toFileContents() != contents) {
-        throw std::invalid_argument("Noncanonical signer metadata.");
-    }
-    return result;
-}
-
-std::string SignerWatermarks::toFileContents() const {
-    if (validatorKeyId && validatorKeyId->isZero()) {
-        throw std::invalid_argument("Invalid signer key ID.");
-    }
-    validateSlot(proposal, true, validatorKeyId.has_value());
-    validateSlot(prevote, false, validatorKeyId.has_value());
-    validateSlot(precommit, false, validatorKeyId.has_value());
-    serialization::CanonicalWriter writer;
-    writer.writeRaw(kState);
-    serialization::writeOptionalHash(writer, validatorKeyId);
-    writeSlot(writer, proposal);
-    writeSlot(writer, prevote);
-    writeSlot(writer, precommit);
-    writer.writeHash(sha256(writer.byteString()));
-    return writer.byteString();
-}
-
-void OutofProcessSigner::loadSigningState() {
-    const auto keyId = m_validatorPublicKey.fingerprint();
-    if (!m_stateFile.empty() && std::filesystem::exists(m_stateFile)) {
-        if (std::filesystem::file_size(m_stateFile) > kMaxStateBytes) {
-            throw std::runtime_error("Oversized signer state file.");
-        }
-        m_state = SignerWatermarks::fromFileContents(
-            storage::AtomicFile::readTextFile(m_stateFile));
-        if (m_state.validatorKeyId && *m_state.validatorKeyId != keyId) {
-            throw std::runtime_error("Signer metadata belongs to another validator key.");
-        }
-    }
-    m_state.validatorKeyId = keyId;
-}
+SigningGuard& OutofProcessSigner::guard() { return *m_guard; }
 
 } // namespace nodo::crypto

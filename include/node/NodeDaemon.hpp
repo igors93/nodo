@@ -95,10 +95,12 @@ private:
   NodeOrchestrator m_orchestrator;
   SeenTransactionCache m_seenTxCache;
   std::atomic<bool> m_running;
+  // Rate limits only. The signing guard and the proposal journal keep a
+  // restarted daemon from signing a second proposal in a round.
   std::pair<std::uint64_t, std::uint64_t> m_lastProposedRound = {0, 0};
+  std::pair<std::uint64_t, std::uint64_t> m_injectedRound = {0, 0};
   std::pair<std::uint64_t, std::uint64_t> m_lastProposalAttemptRound = {0, 0};
   std::int64_t m_lastProposalAttemptAt = 0;
-  std::optional<crypto::Signer> m_localSigner;
 
   std::uint32_t m_txRelayBudgetCounter = 0;
   std::int64_t m_txRelayBudgetSecond = 0;

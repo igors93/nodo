@@ -42,6 +42,16 @@ inline std::vector<std::uint16_t> freePorts(std::size_t count) {
   return ports;
 }
 
+// Remove every validator's journaled proposal. A restarted proposer resends
+// its journaled proposal, and its peers then resend their durable votes for
+// it, which can decide the height in that round. Tests of the reproposal in
+// a later round call this before the daemons start.
+inline void forgetOwnProposals(Cluster &cluster) {
+  for (auto &node : cluster.nodes) {
+    std::filesystem::remove(consensus::BlockProposalPhase::ownProposalPath(node->directory));
+  }
+}
+
 // Four daemons on the cluster's directories, each dialing the lower-indexed
 // peers so no pair opens two connections at once. NodeDaemon registers
 // configured static peers at the wall-clock time, so its first HELLO would
@@ -84,6 +94,17 @@ public:
     test::admitConsensusTestTransfer(orchestrator.mutableRuntime(), userKey(), nonce, timestamp);
   }
 
+  // One daemon iteration. A broadcast it queues leaves on its next tick.
+  void tickOne(std::size_t index, std::int64_t now) { m_daemons.at(index)->tick(now); }
+
+  std::size_t proposerEvidence() const {
+    std::size_t count = 0;
+    for (std::size_t index = 0; index < kValidators; ++index) {
+      count += (*this)[index].evidencePool().allProposerEquivocationEvidence().size();
+    }
+    return count;
+  }
+
   std::size_t doubleVoteEvidence() const {
     std::size_t count = 0;
     for (std::size_t index = 0; index < kValidators; ++index) {
@@ -106,31 +127,45 @@ public:
   // Each daemon holds an authenticated session with every other one. By
   // default each daemon dials the lower-indexed ones. After a restart the
   // survivors hold a reconnection backoff that a fixed protocol clock never
-  // ends, so the restarted daemon dials every peer instead.
+  // ends, so the restarted daemon dials every peer instead. A pair still
+  // unconnected after a few seconds is dialed again from its other end,
+  // whose own backoff for that peer has not started.
   void connect(std::int64_t now, std::optional<std::size_t> restarted = std::nullopt) {
+    const auto dial = [&](std::size_t from, std::size_t to) {
+      auto &dialer = mutableAt(from);
+      const std::lock_guard<std::mutex> lock(dialer.runtimeMutex());
+      dialer.registerBootstrapPeer(
+          p2p::PeerMetadata(m_cluster[to].nodeId(),
+                            (*this)[to].tcpRuntime().transport().localEndpoint(),
+                            crypto::Hash256(), now, now, 0, false),
+          now);
+    };
+    const auto linked = [&](std::size_t a, std::size_t b) {
+      return (*this)[a].tcpRuntime().hasAuthenticatedSession(m_cluster[b].nodeId()) &&
+             (*this)[b].tcpRuntime().hasAuthenticatedSession(m_cluster[a].nodeId());
+    };
     for (std::size_t index = 0; index < kValidators; ++index) {
       if (restarted ? index != *restarted : index == 0) continue;
-      auto &dialer = mutableAt(index);
-      const std::lock_guard<std::mutex> lock(dialer.runtimeMutex());
       for (std::size_t peer = 0; peer < kValidators; ++peer) {
-        if (peer == index || (!restarted && peer > index)) continue;
-        dialer.registerBootstrapPeer(
-            p2p::PeerMetadata(m_cluster[peer].nodeId(),
-                              (*this)[peer].tcpRuntime().transport().localEndpoint(),
-                              crypto::Hash256(), now, now, 0, false),
-            now);
+        if (peer != index && (restarted || peer < index)) dial(index, peer);
       }
     }
+    const auto fallback = std::chrono::steady_clock::now() + 5s;
+    bool redialed = false;
     drive(now, [&] {
+      bool all = true;
       for (std::size_t a = 0; a < kValidators; ++a) {
-        for (std::size_t b = 0; b < kValidators; ++b) {
-          if (a != b &&
-              !(*this)[a].tcpRuntime().hasAuthenticatedSession(m_cluster[b].nodeId())) {
-            return false;
+        for (std::size_t b = a + 1; b < kValidators; ++b) {
+          if (linked(a, b)) continue;
+          all = false;
+          if (!redialed && std::chrono::steady_clock::now() >= fallback) {
+            const bool aDialed = restarted ? a == *restarted : a > b;
+            dial(aDialed ? b : a, aDialed ? a : b);
           }
         }
       }
-      return true;
+      if (!all && std::chrono::steady_clock::now() >= fallback) redialed = true;
+      return all;
     }, [&] {
       std::string state = "The restarted daemons did not connect over TCP:";
       for (std::size_t a = 0; a < kValidators; ++a) {

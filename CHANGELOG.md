@@ -4,6 +4,28 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Signer fencing across local and remote signers (roadmap 4.3)
+
+- Added `SigningGuard`, the double-sign guard of one validator key. Each
+  request takes an exclusive OS lock, re-reads the guard file and checks
+  key, network, step, height, round, block and exact digest. It signs and
+  persists the new watermark before the signature is released. Exact
+  retries return the same signature. Any doubt about the file fences the
+  instance until it is reopened.
+- The local `Signer` and `OutofProcessSigner` share the guard and its
+  format. A network-bound guard writes `NODO_SIGNING_GUARD_V3`. An unbound
+  one keeps the earlier V2 bytes.
+- The daemon attaches `runtime/signing_guard.nodo`, or the file named by
+  `node run --signing-guard PATH`. Every process that holds a key must
+  share one file. Localnet block production uses the same guard.
+- Proposals are journaled before signing (`consensus_round.nodo.proposal`),
+  so a restarted proposer signs the same header again. A proposal that
+  reached no peer is resent in a later second.
+- Added guard, event loop and [daemon tests](tests/node/SignerFencingDaemonTests.cpp)
+  for restarts, concurrency, lost replies, persistence failures and
+  failover between signers. `HistoryWriteLock` now uses the shared
+  `ExclusiveFileLock`.
+
 ### Vote, lock and valid-value recovery (roadmap 4.2)
 
 - Event loop tests restart a validator after each failed or uncertain
