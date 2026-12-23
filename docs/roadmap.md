@@ -1795,7 +1795,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Item 2.13 verifies every attached PREVOTE certificate and requires one strictly later than the lock for switching values. `NodeDaemon::maybeProposeBlock` still builds a fresh proposal. The event loop lacks durable valid-value and proof recovery.
   Persist the validated value, round and proof. Re-propose with the required justification and enforce `lockedRound < validRound < proposalRound` when switching. Test lost PRECOMMITs, delayed QCs, equal-round rejection, a new proposer and restart through eventual decision. Depends on 1.15–1.16, 2.13, 4.2 and 4.13.
 
-  *Implemented, open on 4.2 and 4.13:* the [event loop](../src/node/consensus/ConsensusEventLoop.cpp)
+  *Implemented, open on 4.13:* the [event loop](../src/node/consensus/ConsensusEventLoop.cpp)
   keeps the highest PREVOTE-certified value with its block, round and
   certificate. A current-round quorum, the verified attachment of the
   current proposal or a late quorum for one of the last two earlier
@@ -1825,7 +1825,7 @@ phase gate. Each unresolved contradiction below blocks that gate.
   in round one decides the round-two block in round three. Fresh
   proposals are still journaled only in memory (4.3).
 
-- [ ] **4.2 · Critical · Complete vote, lock and valid-value recovery.**
+- [x] **4.2 · Critical · Complete vote, lock and valid-value recovery.**
   Item 3.6 reserves normal and nil votes, saves exact signed results and
   locks before broadcast, halts on uncertain writes and advances the
   consensus slots with local and imported finality. [Event loop tests](../tests/consensus/ConsensusEventLoopCandidateTests.cpp)
@@ -1834,6 +1834,29 @@ phase gate. Each unresolved contradiction below blocks that gate.
   lock and restores them on restart. Test restart on each transition,
   including remote signer failures, lost replies and competing proposals.
   Depends on 3.6–3.7 and 4.10. Required by 4.1 and 4.3.
+
+  *Completed:* the event loop tests restart a validator after each failed
+  or uncertain write: both vote reservations and signed votes, the proof
+  file, a valid value saved without a vote and the new round. Each failure
+  halts signing with the directory unchanged. The restart signs the
+  reserved digest with its original timestamp and finalizes. Through the
+  2.12 external signer, a lost reply is retried with the same digest. A
+  failed signer state write fences the signer until it is reopened, and a
+  conflicting watermark keeps the validator halted. Two proposals from the
+  scheduled proposer in one round never yield a vote for the second block,
+  after a completed PREVOTE or a bare reservation, before or after a
+  restart. Only a durable round advance frees the slots.
+
+  [Daemon tests](../tests/node/ConsensusRecoveryDaemonTests.cpp) stop one
+  validator at each of the four vote transitions of round one while the
+  others lose every PRECOMMIT. All four restart as `NodeDaemon` instances
+  over loopback TCP and decide the original block through the 4.1
+  reproposal, with no evidence and no reservation replaced. Ignoring a
+  reservation after a restart, not halting on a failed signer, proof,
+  valid-value or round write, or skipping a failed proof file each makes a
+  test fail. No production change was needed. The daemon has no external
+  signer option yet (8.1), so that adapter runs through the event loop's
+  `Signer`. Proposal journaling remains in 4.3.
 
 - [ ] **4.3 · Critical · Complete signer fencing across local and remote signers.**
   The external adapter in 2.12 checks a durable watermark. Local votes now reserve a digest in the data directory (3.6). Independent copies of a signing key still need shared fencing.
@@ -1884,11 +1907,23 @@ phase gate. Each unresolved contradiction below blocks that gate.
   Item 2.13 settles one proof end to end and keeps it unchanged across a restart. A stored proof that expired while the node was down still stops its start, because the restore applies the admission window.
   Select a deterministic subset by remaining bytes, units and count, revalidate against the actual inclusion height and penalty ledger, reconcile disk after restart and sync, and retain authenticated observations for delayed conflicts under bounded storage. Specify anti-censorship and checkpoint availability obligations. Test 32, 33 and mixed stale/valid entries, last admissible height, delayed second headers and restart until all eligible proofs settle exactly once. Depends on 1.5, 2.13, 3.10, 4.13 and 4.14.
 
-- [ ] **4.10 · High · Verify nil phase handling across restart and networking.**
+- [x] **4.10 · High · Verify nil phase handling across restart and networking.**
   Item 2.12 now signs explicit PREVOTE and PRECOMMIT phases with an optional
   target. Prove nil handling end to end across pooling, recovery, evidence,
   broadcast and quorum transitions. Test both steps at the same round across
   a real restart. Depends on 2.1. Blocks 4.2, 4.4 and 4.14.
+
+  *Completed:* nil votes follow the reservation, save, pool and broadcast
+  order of block votes. [Daemon tests](../tests/node/ConsensusRecoveryDaemonTests.cpp)
+  run four `NodeDaemon` instances over loopback TCP through a round with
+  no proposal. Every nil PREVOTE and nil PRECOMMIT reaches every pool.
+  Restarting each daemon in turn restores and resubmits both exact votes,
+  leaves every round file unchanged and creates no evidence. The next
+  round decides a block. An [event loop test](../tests/consensus/ConsensusEventLoopCandidateTests.cpp)
+  pools both nil steps without evidence, and a nil and a block PREVOTE in
+  one round form evidence. Not resending restored nil votes fails the
+  daemon test. A nil PRECOMMIT on a nil PREVOTE quorum remains in 4.4, and
+  committed execution of the predicate in 4.14.
 
 - [ ] **4.11 · High · No deterministic consensus simulation.**
   Run N validators using the real consensus code in one process over

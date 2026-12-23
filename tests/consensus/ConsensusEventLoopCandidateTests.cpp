@@ -12,7 +12,9 @@
 #include "core/ProtocolLimits.hpp"
 #include "crypto/Bls12381SignatureProvider.hpp"
 #include "crypto/CryptoPolicy.hpp"
+#include "crypto/KeyEncryptionService.hpp"
 #include "crypto/KeyPair.hpp"
+#include "crypto/OutofProcessSigner.hpp"
 #include "crypto/Signer.hpp"
 #include "node/NodeRuntime.hpp"
 #include "node/NodeDataDirectory.hpp"
@@ -300,6 +302,49 @@ void testConflictingVoteCreatesEvidenceImmediately() {
           evidenceMessages.front().payload());
   require(announcement.evidence().evidenceId() == stored.front().evidenceId(),
           "Gossiped evidence must match the stored double-vote evidence.");
+}
+
+// Roadmap 4.10: an honest nil PREVOTE and nil PRECOMMIT in one round are
+// pooled per step and never form evidence. A nil vote and a block vote in
+// the same step are distinct targets and do.
+void testNilStepsInPoolAndEvidence() {
+  using Decision = consensus::ValidatorVoteDecision;
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "candidate-nil-evidence");
+  node::NodeRuntime runtime = startRuntime(genesis);
+  TwoPeerConsensusNetwork network(genesis);
+  const crypto::Bls12381SignatureProvider provider;
+  consensus::EvidencePool evidencePool;
+  consensus::ConsensusEventLoop loop(runtime, network.consensusMesh, network.validatedInbox,
+                                     developmentPolicy(), provider);
+  loop.setEvidencePool(&evidencePool);
+  const crypto::Signer voter(validators.front().keyPair, provider);
+
+  for (const auto step : {Decision::PREVOTE, Decision::PRECOMMIT}) {
+    sendVoteToConsensusPeer(
+        network, voter.signValidatorVote(1, std::nullopt, std::nullopt, 1, step, kTimestamp + 1),
+        kTimestamp + 1);
+  }
+  network.routeMessages();
+  const auto honest = loop.tick(kTimestamp + 2);
+  const auto &pool = runtime.consensusRoundManager().voteCollector().votePool();
+  const auto nil = pool.votesForBlock(1, std::nullopt, 1);
+  require(honest.votesCollected == 2 && honest.evidenceAccepted == 0 && evidencePool.size() == 0 &&
+              nil.size() == 2 && nil.front().decision() != nil.back().decision(),
+          "Both honest nil steps must be pooled without evidence");
+
+  sendVoteToConsensusPeer(
+      network, voter.signValidatorVote(1, test::testHash("nil-conflict-block"),
+                                       runtime.blockchain().tipHash(), 1, Decision::PREVOTE,
+                                       kTimestamp + 2),
+      kTimestamp + 3);
+  network.routeMessages();
+  const auto conflict = loop.tick(kTimestamp + 3);
+  const auto stored = evidencePool.allDoubleVoteEvidence();
+  require(conflict.evidenceAccepted == 1 && stored.size() == 1 &&
+              stored.front().firstVote().decision() == Decision::PREVOTE &&
+              stored.front().firstVote().isNil() != stored.front().secondVote().isNil(),
+          "A nil and a block PREVOTE in one round must form evidence");
 }
 
 void testMaximumProposalsProduceCompactGossipEvidence() {
@@ -851,6 +896,442 @@ void testConsecutiveDurableHeightsAndJournalFence() {
           "An unresolved finality journal permitted signing");
 }
 
+
+// ---------------------------------------------------------------------------
+// Roadmap 4.2: restart at each durable transition, external signer failures,
+// lost signer replies and competing proposals. Each validator runs on a data
+// directory and restarts through RuntimeStateLoader, which restores the
+// round coordinates before the loop restores its slots.
+// ---------------------------------------------------------------------------
+
+const crypto::Bls12381SignatureProvider &sharedProvider() {
+  static const crypto::Bls12381SignatureProvider provider;
+  return provider;
+}
+
+class DurableNode {
+public:
+  DurableNode(const config::GenesisConfig &genesis, const std::filesystem::path &root,
+              const crypto::Signer &signer)
+      : m_genesis(genesis), m_signer(signer), directory(root),
+        m_peer("candidate-test-node", "127.0.0.1:29995",
+               genesis.networkParameters().protocolVersion(), 0, kTimestamp) {
+    const auto initialized =
+        node::NodeDataDirectory::initialize(directory, genesis, m_peer, kTimestamp);
+    require(initialized.initialized(), initialized.reason());
+    start();
+  }
+
+  void start() {
+    const auto loaded =
+        node::RuntimeStateLoader::loadFromDataDirectory(directory, m_genesis, m_peer);
+    require(loaded.loaded(), "Restart failed: " + loaded.reason());
+    m_runtime = std::make_unique<node::NodeRuntime>(loaded.runtime());
+    m_network = std::make_unique<TestNetwork>(m_genesis);
+    m_loop = std::make_unique<consensus::ConsensusEventLoop>(
+        *m_runtime, m_network->mesh, m_network->validatedInbox, developmentPolicy(),
+        sharedProvider());
+    m_loop->setDataDirectoryConfig(&directory);
+    m_loop->setRecoveryPath(directory.consensusRecoveryPath());
+    configureProducer(*m_loop, m_signer);
+    const auto stored = consensus::ConsensusRecoveryStore::load(directory.consensusRecoveryPath());
+    require(stored.has_value(), "Durable round is unreadable after restart");
+    m_loop->loadFromRecoveryState(*stored);
+  }
+
+  void restart() {
+    m_loop.reset();
+    m_network.reset();
+    m_runtime.reset();
+    start();
+  }
+
+  void send(p2p::NetworkMessageType type, const std::string &payload, std::int64_t now) {
+    m_network->mesh.injectLocalMessage(type, payload, now);
+    m_network->routeMessages();
+  }
+
+  consensus::ConsensusTickResult tick(std::int64_t now) { return m_loop->tick(now); }
+
+  std::string durableBytes() const {
+    return storage::AtomicFile::readTextFile(directory.consensusRecoveryPath());
+  }
+
+  consensus::ConsensusRoundState durable(
+      std::optional<consensus::ConsensusRecoveryStore::VoteIntent> *intent = nullptr) const {
+    const auto stored =
+        consensus::ConsensusRecoveryStore::load(directory.consensusRecoveryPath(), intent);
+    require(stored.has_value(), "Durable round is unreadable");
+    return *stored;
+  }
+
+  std::size_t proofFiles() const {
+    std::size_t count = 0;
+    const auto prefix = directory.consensusRecoveryPath().filename().string() + ".valid-";
+    for (const auto &entry :
+         std::filesystem::directory_iterator(directory.consensusRecoveryPath().parent_path())) {
+      count += entry.path().filename().string().starts_with(prefix) ? 1 : 0;
+    }
+    return count;
+  }
+
+  std::int64_t roundStart() const {
+    return m_runtime->consensusRoundManager().currentState().roundStartedAt();
+  }
+
+  node::NodeRuntime &runtime() { return *m_runtime; }
+  consensus::ConsensusEventLoop &loop() { return *m_loop; }
+  p2p::GossipMesh &mesh() { return m_network->mesh; }
+
+private:
+  const config::GenesisConfig &m_genesis;
+  const crypto::Signer &m_signer;
+
+public:
+  const node::NodeDataDirectoryConfig directory;
+
+private:
+  const p2p::PeerInfo m_peer;
+  std::unique_ptr<node::NodeRuntime> m_runtime;
+  std::unique_ptr<TestNetwork> m_network;
+  std::unique_ptr<consensus::ConsensusEventLoop> m_loop;
+};
+
+// A transfer, the block that includes it and a proposal signed by the
+// scheduled round-one proposer. A different timestamp gives a competing
+// block for the same round.
+node::SignedBlockProposalMessage signedProposal(
+    node::NodeRuntime &runtime, const std::vector<ValidatorFixture> &validators,
+    std::int64_t blockTime, bool admit = true) {
+  if (admit) test::admitConsensusTestTransfer(runtime, userKey(), 1, blockTime - 1);
+  const auto candidate = consensus::BlockProductionPhase::produce(
+      runtime, node::RuntimeBlockPipelineConfig(16, 1, 1, blockTime));
+  require(candidate.produced(), candidate.reason());
+  const auto &key = proposerFixture(validators, runtime).keyPair;
+  return node::SignedBlockProposalMessage::sign(
+      candidate.block(), key.address().value(), key.publicKey(),
+      key.privateKeyForSigningOnly(), 1, blockTime, sharedProvider(),
+      runtime.config().genesisConfig().deterministicId());
+}
+
+// One fault hook for every durable file in these tests. It fails the n-th
+// matching write at one stage, where a file matches by path or by prefix.
+struct WriteFault {
+  static inline std::filesystem::path path;
+  static inline std::string prefix;
+  static inline std::string stage;
+  static inline unsigned writes = 0;
+  static inline unsigned stop = 0;
+
+  static void arm(std::filesystem::path file, std::string nameprefix, std::string step,
+                  unsigned failAt) {
+    path = std::move(file);
+    prefix = std::move(nameprefix);
+    stage = std::move(step);
+    writes = 0;
+    stop = failAt;
+    storage::AtomicFile::setFaultHookForTesting(&hook);
+  }
+
+  static void disarm() { storage::AtomicFile::setFaultHookForTesting(nullptr); }
+
+  static void hook(std::string_view step, const std::filesystem::path &target) {
+    const bool matches = prefix.empty()
+        ? target == path
+        : target.parent_path() == path && target.filename().string().starts_with(prefix);
+    if (step == stage && matches && ++writes == stop) {
+      throw std::runtime_error("Interrupted durable write");
+    }
+  }
+};
+
+void requireHalted(DurableNode &node, std::int64_t now, const std::string &what) {
+  const auto before = node.durableBytes();
+  require(node.runtime().isHalted() && node.tick(now).hasError() &&
+              node.durableBytes() == before,
+          what + ": the halted validator changed a durable slot");
+}
+
+// A failed proof file write stops the PRECOMMIT before its reservation. A
+// visible but uncertain file is never named. Restart signs the same votes.
+void testInterruptedProofFileWrite() {
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "interrupted-proof-file");
+  const crypto::Signer signer(validators.front().keyPair, sharedProvider());
+  for (const auto *stage : {"atomic.write", "atomic.rename"}) {
+    RecoveryDirectory guard;
+    DurableNode node(genesis, guard.root, signer);
+    const auto now = node.roundStart() + 2;
+    const auto proposal = signedProposal(node.runtime(), validators, now - 1);
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposal.encode(), now);
+    WriteFault::arm(node.directory.consensusRecoveryPath().parent_path(),
+                    "consensus_round.nodo.valid-", stage, 1);
+    const auto failed = node.tick(now);
+    WriteFault::disarm();
+    std::optional<consensus::ConsensusRecoveryStore::VoteIntent> intent;
+    const auto stored = node.durable(&intent);
+    require(failed.hasError() && !failed.blockFinalized && stored.votedPrevote() &&
+                !stored.votedPrecommit() && !intent && !stored.lockedBlockHash() &&
+                !stored.validValue(),
+            "A failed proof file write reserved a PRECOMMIT or a lock");
+    requireHalted(node, now + 1, "proof file");
+    const auto prevote = *stored.persistedPrevote();
+    require(prevote.blockHash() == proposal.blockHash(), "Unexpected durable PREVOTE");
+
+    node.restart();
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposal.encode(), now + 1);
+    const auto resumed = node.tick(now + 1);
+    const auto record = node.runtime().finalizationRegistry().findRecordForHeight(1);
+    require(resumed.blockFinalized && record && record->blockHash() == proposal.blockHash() &&
+                node.proofFiles() <= 1,
+            "Restart after a failed proof file did not finalize: " + resumed.errorMessage);
+    const auto &signers = record->quorumCertificate().voteTimestamps();
+    require(signers.size() == 1, "Expected one PRECOMMIT signer");
+  }
+}
+
+// The new round is saved after the runtime advances. A failure halts the
+// validator. Restart resumes from whichever round file is durable.
+void testInterruptedRoundAdvance() {
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "interrupted-round-advance");
+  const crypto::Signer signer(validators.front().keyPair, sharedProvider());
+  for (const auto *stage : {"atomic.write", "atomic.rename"}) {
+    RecoveryDirectory guard;
+    DurableNode node(genesis, guard.root, signer);
+    const auto start = node.roundStart();
+    const auto timeout = start + 9;
+    // Nil PREVOTE and PRECOMMIT use writes 1 to 4. Write 5 saves round two.
+    WriteFault::arm(node.directory.consensusRecoveryPath(), "", stage, 5);
+    const auto failed = node.tick(timeout);
+    WriteFault::disarm();
+    const auto rename = std::string(stage) == "atomic.rename";
+    const auto stored = node.durable();
+    require(failed.hasError() && stored.round() == (rename ? 2U : 1U) &&
+                (rename || (stored.persistedPrevote()->isNil() &&
+                            stored.persistedPrecommit()->isNil())),
+            "An interrupted round advance left an unexpected round file");
+    requireHalted(node, timeout + 1, "round advance");
+
+    node.restart();
+    require(node.runtime().consensusRoundManager().currentState().round() == stored.round(),
+            "Restart did not resume the durable round");
+    if (!rename) {
+      require(!node.tick(timeout).hasError() && node.durable().round() == 2,
+              "Restart did not advance the round again");
+    }
+    const auto now = node.roundStart() + 2;
+    test::admitConsensusTestTransfer(node.runtime(), userKey(), 1, now - 1);
+    const auto candidate = consensus::BlockProductionPhase::produce(
+        node.runtime(), node::RuntimeBlockPipelineConfig(16, 1, 2, now));
+    require(candidate.produced(), candidate.reason());
+    const auto proposed = consensus::BlockProposalPhase::propose(
+        node.runtime(), candidate.block(), signer.address(), 2, now, signer, node.mesh(),
+        sharedProvider(), consensus::ProposalJustification::none(), &node.directory);
+    require(proposed.proposed(), "Round-two proposal failed: " + proposed.reason());
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposed.serializedProposal(), now);
+    const auto decided = node.tick(now);
+    require(decided.blockFinalized &&
+                node.runtime().finalizationRegistry().findRecordForHeight(1)->round() == 2,
+            "Restart after an interrupted round advance did not finalize: " +
+                decided.errorMessage);
+  }
+}
+
+// A valid value learned without a matching PREVOTE is saved on its own: the
+// proof file first, then the round file. A failure halts the validator and
+// leaves either the old round or one that names a complete proof file.
+void testInterruptedValidValueWrite() {
+  const auto validators = makeValidators(4);
+  const auto genesis = makeGenesis(validators, "interrupted-valid-value");
+  for (const auto *stage : {"atomic.write", "atomic.rename"}) {
+    RecoveryDirectory guard;
+    const ValidatorFixture *local = nullptr;
+    {
+      const auto probe = startRuntime(genesis);
+      const auto &proposer = proposerFixture(validators, probe);
+      for (const auto &validator : validators) {
+        if (&validator != &proposer) local = &validator;
+      }
+    }
+    const crypto::Signer signer(local->keyPair, sharedProvider());
+    DurableNode node(genesis, guard.root, signer);
+    const auto start = node.roundStart();
+    // The proposal is late: the validator has already signed a nil PREVOTE.
+    require(!node.tick(start + 3).hasError() && node.durable().persistedPrevote()->isNil(),
+            "Expected a nil PREVOTE at the proposal timeout");
+    const auto now = start + 4;
+    const auto proposal = signedProposal(node.runtime(), validators, start + 1);
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposal.encode(), now);
+    for (const auto &validator : validators) {
+      if (&validator == local) continue;
+      const auto vote = crypto::Signer(validator.keyPair, sharedProvider())
+                            .signValidatorVote(1, proposal.blockHash(),
+                                               proposal.block().previousHash(), 1,
+                                               consensus::ValidatorVoteDecision::PREVOTE, now);
+      node.send(p2p::NetworkMessageType::VALIDATOR_VOTE, vote.encode(), now);
+    }
+    WriteFault::arm(node.directory.consensusRecoveryPath(), "", stage, 1);
+    const auto failed = node.tick(now);
+    WriteFault::disarm();
+    const auto rename = std::string(stage) == "atomic.rename";
+    const auto stored = node.durable();
+    require(failed.hasError() && !stored.lockedBlockHash() && !stored.votedPrecommit() &&
+                stored.validValue().has_value() == rename && node.proofFiles() == 1,
+            "An interrupted valid-value save left an unexpected round file");
+    requireHalted(node, now + 1, "valid value");
+    node.restart();
+    require(node.loop().validValue().has_value() == rename &&
+                (!rename || node.loop().validValue()->block.hash() == proposal.blockHash()),
+            "Restart did not restore exactly the durable valid value");
+  }
+}
+
+// The external signer of 2.12 checks its own watermark. Every failure halts
+// the validator with its reservation intact, and a retry of the same digest
+// after a lost reply returns the same signature.
+std::string signerEnvelope(const crypto::KeyPair &key) {
+  return crypto::KeyEncryptionService::encrypt(
+      "validator", key.privateKeyForSigningOnly().hexForKeyStorageOnly().view(),
+      "event loop signer password");
+}
+
+void testExternalSignerFailuresAndLostReplies() {
+  const auto validators = makeValidators(1);
+  const auto genesis = makeGenesis(validators, "external-signer-recovery");
+  const auto &key = validators.front().keyPair;
+  const auto envelope = signerEnvelope(key);
+  constexpr std::string_view password = "event loop signer password";
+
+  enum class Case { LOST_REPLY, SIGNER_STORAGE, CONFLICTING_WATERMARK };
+  for (const auto scenario : {Case::LOST_REPLY, Case::SIGNER_STORAGE, Case::CONFLICTING_WATERMARK}) {
+    RecoveryDirectory guard;
+    const auto statePath = guard.root / "external-signer.state";
+    std::filesystem::create_directories(guard.root);
+    auto external = std::make_unique<crypto::OutofProcessSigner>("validator", envelope, password,
+                                                                 statePath);
+    crypto::Signer signer(key, sharedProvider());
+    signer.setOutofProcessSigner(external.get());
+    DurableNode node(genesis, guard.root / "node", signer);
+    const auto now = node.roundStart() + 2;
+    const auto proposal = signedProposal(node.runtime(), validators, now - 1);
+
+    if (scenario == Case::CONFLICTING_WATERMARK) {
+      // Another instance with the same key signed a different PREVOTE here.
+      crypto::SignatureBundle other;
+      require(external->signVote({1, test::testHash("other-block"), proposal.block().previousHash(),
+                                  1, consensus::ValidatorVoteDecision::PREVOTE, now},
+                                 other),
+              "Cannot advance the external watermark");
+    }
+    if (scenario == Case::LOST_REPLY) {
+      // The signer persists its watermark, then the signed vote never
+      // becomes durable on the node.
+      WriteFault::arm(node.directory.consensusRecoveryPath(), "", "atomic.write", 2);
+    } else if (scenario == Case::SIGNER_STORAGE) {
+      WriteFault::arm(statePath, "", "atomic.write", 1);
+    }
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposal.encode(), now);
+    const auto failed = node.tick(now);
+    WriteFault::disarm();
+    std::optional<consensus::ConsensusRecoveryStore::VoteIntent> intent;
+    const auto reserved = node.durable(&intent);
+    require(failed.hasError() && intent && !reserved.votedPrevote() &&
+                node.runtime().consensusRoundManager().voteCollector().votePool()
+                        .totalVoteCount() == 0,
+            "A signer failure exposed a vote or lost the reservation");
+    requireHalted(node, now + 1, "external signer");
+
+    if (scenario == Case::SIGNER_STORAGE) {
+      // The fenced signer refuses everything until its state is reopened.
+      external = std::make_unique<crypto::OutofProcessSigner>("validator", envelope, password,
+                                                              statePath);
+      signer.setOutofProcessSigner(external.get());
+    }
+    node.restart();
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, proposal.encode(), now + 1);
+    const auto resumed = node.tick(now + 1);
+    if (scenario == Case::CONFLICTING_WATERMARK) {
+      std::optional<consensus::ConsensusRecoveryStore::VoteIntent> still;
+      const auto unchanged = node.durable(&still);
+      require(resumed.hasError() && node.runtime().isHalted() && still &&
+                  still->digest == intent->digest && !unchanged.votedPrevote(),
+              "A conflicting external watermark must keep the validator halted");
+      continue;
+    }
+    const auto record = node.runtime().finalizationRegistry().findRecordForHeight(1);
+    require(resumed.blockFinalized && record && record->blockHash() == proposal.blockHash() &&
+                record->quorumCertificate().voteTimestamps().front() >= intent->createdAt,
+            "The validator did not resume its reservation after a signer failure: " +
+                resumed.errorMessage);
+    const auto watermarks =
+        crypto::SignerWatermarks::fromFileContents(storage::AtomicFile::readTextFile(statePath));
+    require(watermarks.prevote.height == 1 && watermarks.prevote.round == 1 &&
+                watermarks.prevote.target == proposal.blockHash() &&
+                watermarks.precommit.target == proposal.blockHash(),
+            "The external watermark does not match the durable votes");
+  }
+}
+
+// Two proposals from the scheduled proposer in one round. Neither a
+// completed PREVOTE nor a bare reservation may be followed by a vote for
+// the other block, before or after a restart.
+void testCompetingProposalsAcrossRestart() {
+  const auto validators = makeValidators(4);
+  const auto genesis = makeGenesis(validators, "competing-proposals-restart");
+  for (const bool reservedOnly : {false, true}) {
+    RecoveryDirectory guard;
+    const ValidatorFixture *local = nullptr;
+    {
+      const auto probe = startRuntime(genesis);
+      const auto &proposer = proposerFixture(validators, probe);
+      for (const auto &validator : validators) {
+        if (&validator != &proposer) local = &validator;
+      }
+    }
+    const crypto::Signer signer(local->keyPair, sharedProvider());
+    DurableNode node(genesis, guard.root, signer);
+    const auto start = node.roundStart();
+    const auto now = start + 2;
+    const auto first = signedProposal(node.runtime(), validators, start + 1);
+    const auto second = signedProposal(node.runtime(), validators, start + 2, false);
+    require(first.blockHash() != second.blockHash(), "Expected two competing blocks");
+
+    if (reservedOnly) WriteFault::arm(node.directory.consensusRecoveryPath(), "", "atomic.write", 2);
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, first.encode(), now);
+    const auto voted = node.tick(now);
+    WriteFault::disarm();
+    std::optional<consensus::ConsensusRecoveryStore::VoteIntent> intent;
+    const auto stored = node.durable(&intent);
+    require(voted.hasError() == reservedOnly && intent.has_value() == reservedOnly &&
+                stored.votedPrevote() == !reservedOnly &&
+                (reservedOnly || stored.persistedPrevote()->blockHash() == first.blockHash()),
+            "Unexpected durable state after the first proposal");
+    const auto before = node.durableBytes();
+
+    // After a restart the competing block arrives first and is retained.
+    node.restart();
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, second.encode(), now);
+    node.send(p2p::NetworkMessageType::BLOCK_PROPOSAL, first.encode(), now);
+    for (const auto time : {now, start + 3}) {
+      const auto result = node.tick(time);
+      require(!result.hasError() && node.runtime().isRunning(),
+              "A competing proposal halted the validator: " + result.errorMessage);
+    }
+    const auto &pool = node.runtime().consensusRoundManager().voteCollector().votePool();
+    const auto *own = pool.firstVoteForValidator(signer.address(), 1, 1,
+                                                 consensus::ValidatorVoteDecision::PREVOTE);
+    // The durable PREVOTE is resent only with its own block as candidate.
+    require(node.durableBytes() == before &&
+                (own == nullptr || (!reservedOnly && own->blockHash() == first.blockHash())),
+            "A restart let the validator vote for a competing block");
+
+    // Only a new round frees the slots.
+    require(!node.tick(start + 9).hasError() && node.durable().round() == 2,
+            "The bound validator could not leave the round");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -858,6 +1339,7 @@ int main() {
     testCandidateDoesNotEnterChainWithoutQuorum();
     testSingleValidatorCandidateAppendsOnlyDuringFinalization();
     testConflictingVoteCreatesEvidenceImmediately();
+    testNilStepsInPoolAndEvidence();
     testMaximumProposalsProduceCompactGossipEvidence();
     testHeaderObservationWithoutCompleteBodies();
     testMissingProposalStillAdvancesRound();
@@ -869,6 +1351,11 @@ int main() {
     testCertifiedPreviewRejection(false, false, true);
     testCertifiedPreviewRejection(true, false, true);
     testConsecutiveDurableHeightsAndJournalFence();
+    testInterruptedProofFileWrite();
+    testInterruptedRoundAdvance();
+    testInterruptedValidValueWrite();
+    testExternalSignerFailuresAndLostReplies();
+    testCompetingProposalsAcrossRestart();
     std::cout << "Consensus event loop candidate tests passed.\n";
     return 0;
   } catch (const std::exception &error) {

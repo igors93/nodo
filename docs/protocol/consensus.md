@@ -137,14 +137,30 @@ The round file names the valid value's proof file. Restart reads that
 exact file and requires its block to extend the tip and its certificate to
 verify against the frozen set. A missing, altered or inapplicable file
 stops startup.
-Normal non-nil votes are saved before broadcast when recovery is configured.
-Nil votes now sign the specific PREVOTE or PRECOMMIT step with absent block
-and parent IDs. The vote pool indexes each step separately. Current evidence
-verification checks for a conflict within the same phase. Historical replay
-retains the old predicate and the decoder preserves the former `REJECT`
-decision. The nil paths still have different persistence ordering and can
-submit locally without broadcasting. The [signing boundary](../crypto/cryptography.md)
-and the consensus loop have separate persistence responsibilities.
+
+Every vote, nil or not, follows one order. A reservation records the
+exact digest and timestamp. The signed vote is then saved, and only then
+submitted to the pool and broadcast. A PRECOMMIT's reservation also
+records the lock and the PREVOTE certificate. A failed or uncertain write
+of a reservation, vote, proof file, valid value or new round halts the
+validator. Nothing is signed until a restart reconciles the directory.
+
+After a restart, a reservation binds its round. The same digest is signed
+again with its original timestamp, including after a lost reply from the
+external signer, whose watermark accepts only that digest. A competing
+proposal or a timeout cannot obtain another vote in that round. Only a
+durable round advance frees the slots. A saved vote is resent only with
+its own block, and a saved nil vote with any candidate.
+
+Nil votes sign the specific PREVOTE or PRECOMMIT step with absent block
+and parent IDs. The vote pool indexes each step separately, so an honest
+nil PREVOTE and nil PRECOMMIT never form evidence. A nil and a block vote
+in the same step do. Current evidence verification checks for a conflict
+within the same phase. Historical replay retains the old predicate and
+the decoder preserves the former `REJECT` decision. The
+[signing boundary](../crypto/cryptography.md) and the consensus loop have
+separate persistence responsibilities. The daemon has no option for the
+external signer yet (roadmap 8.1).
 
 [Roadmap Phase 4](../roadmap.md) tracks authentication before locking,
 conflict classification, evidence backlog, lock changes, round catch-up,

@@ -70,7 +70,9 @@ progress on an earlier clock. Use the [networked devnet](local-testnet.md)
 to exercise multi-validator finality.
 
 Stop with Ctrl+C and wait for the process to exit. Keep the data directory,
-keys and consensus recovery record together. With the daemon stopped, use
+keys and consensus recovery record together. The record names a proof file
+beside it (`consensus_round.nodo.valid-<sha256>`). Copy both, or the
+daemon refuses to start. With the daemon stopped, use
 `node reload` to reconstruct the persisted tip. Use `chain audit` to
 verify the monetary and treasury reports against finalized history. Daemon,
 CLI and sync publish both reports through the same transaction maintenance

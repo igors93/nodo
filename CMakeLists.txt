@@ -311,7 +311,8 @@ foreach(NODO_REAL_TCP_TEST ${NODO_REAL_TCP_MULTI_NODE_TESTS})
 endforeach()
 
 # In-process nodes over loopback TCP, so these also run on Windows.
-foreach(NODO_IN_PROCESS_TCP_TEST node_RealTcpProposalTests node_ReproposalDaemonTests)
+foreach(NODO_IN_PROCESS_TCP_TEST node_RealTcpProposalTests node_ReproposalDaemonTests
+        node_ConsensusRecoveryDaemonTests)
     if(TEST ${NODO_IN_PROCESS_TCP_TEST})
         set_tests_properties(${NODO_IN_PROCESS_TCP_TEST}
             PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)

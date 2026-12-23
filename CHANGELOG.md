@@ -4,6 +4,32 @@ Nodo does not yet publish versioned production releases. This changelog starts a
 
 ## Unreleased
 
+### Vote, lock and valid-value recovery (roadmap 4.2)
+
+- Event loop tests restart a validator after each failed or uncertain
+  write: both vote reservations and signed votes, the proof file, a valid
+  value saved without a vote and the new round. Each failure halts signing
+  until a restart, which signs the reserved digest with its original
+  timestamp and finalizes.
+- Through the 2.12 external signer, a lost reply is retried with the same
+  digest, a failed signer state write fences the signer until reopened,
+  and a conflicting watermark keeps the validator halted.
+- Competing proposals in one round never yield a second vote, after a
+  PREVOTE or a bare reservation, before or after a restart.
+- [Daemon tests](tests/node/ConsensusRecoveryDaemonTests.cpp) stop one
+  validator at each vote transition, restart four `NodeDaemon` instances
+  over loopback TCP and decide through the 4.1 reproposal. No production
+  change was needed.
+
+### Nil votes across restart and networking (roadmap 4.10)
+
+- Daemon tests sign a nil PREVOTE and nil PRECOMMIT on every validator in
+  one round, restart each daemon, and check that both exact votes return,
+  nothing new is signed, no evidence appears and the next round decides.
+- An event loop test pools both nil steps without evidence and turns a nil
+  and a block PREVOTE in one round into evidence. The consensus page no
+  longer claims that nil votes skip persistence ordering or broadcast.
+
 ### Reproposal of locked and valid values (roadmap 4.1, open)
 
 - Each validator keeps the highest value certified by PREVOTEs at the
@@ -28,7 +54,7 @@ Nodo does not yet publish versioned production releases. This changelog starts a
   restart to one decision. [Daemon tests](tests/node/ReproposalDaemonTests.cpp)
   restart those validators as `NodeDaemon` instances over loopback TCP
   with empty mempools, so only the restored valid value can decide. The
-  item stays open on 4.2 and 4.13.
+  item stays open on 4.13.
 
 ### Persistent restricted principal and funding obligations (roadmap 3.22)
 
